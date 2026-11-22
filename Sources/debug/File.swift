@@ -6,10 +6,10 @@
 //
 
 import Foundation
-import ORM
+//import ORM
 
 @dynamicMemberLookup
-struct Snapshot<T: StoredType> {
+struct Snapshot<T> {
     
     subscript<V>(dynamicMember keyPath: KeyPath<T, V>) -> V {
         fatalError()

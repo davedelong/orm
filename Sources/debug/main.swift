@@ -6,19 +6,20 @@
 //
 
 import Foundation
-import ORM
+//import ORM
+import SwiftStorage
 
-struct T1: StoredType, Identifiable {
+struct T1: Identifiable {
     var id: UUID
     var name: String
     var t2: T2?
 }
 
-struct T2: StoredType {
+struct T2 {
     var age: Int
 }
 
-struct Meetup: StoredType, Identifiable {
+struct Meetup: Identifiable {
     var id: UUID
     var name: String
     
@@ -26,8 +27,9 @@ struct Meetup: StoredType, Identifiable {
     var attendees: Array<Person>
 }
 
-struct Person: StoredType, Identifiable {
+struct Person: Identifiable {
     var id: UUID
+    var species: Species
     var firstName: String
     var lastName: String
     var emails: Array<String>
@@ -35,8 +37,13 @@ struct Person: StoredType, Identifiable {
     var settings: Dictionary<String, String>
 }
 
-let schema = try Schema(Meetup.self)
-print(schema.compositeTypes)
+enum Species: String {
+    case human
+    case other
+}
 
-let url = URL(filePath: "/Users/dave/Desktop/schema.sql")
-let engine = try await CoreDataEngine(schema: schema, at: url)
+let schema = Schema(Meetup.self)
+//print(schema)
+
+//let url = URL(filePath: "/Users/dave/Desktop/schema.sql")
+//let engine = try await CoreDataEngine(schema: schema, at: url)
