@@ -1,5 +1,5 @@
 {
-  "originHash" : "6955c719c1ba62fcd42298bc071fe7522fe29ac92ebd9f76ba8e7e50a1526a52",
+  "originHash" : "51cb66cc09b5d918b6a6859bda20de413ffbd3c829495b8a2d6a628a90816bbf",
   "pins" : [
     {
       "identity" : "sqlite.swift",
@@ -16,7 +16,7 @@
       "location" : "https://github.com/davedelong/SQLiteSyntax.git",
       "state" : {
         "branch" : "main",
-        "revision" : "88300df7a820f2291bc8955c9b14f83de829db53"
+        "revision" : "f00cbeaf830a86adf772682c8e50adb22805f0c2"
       }
     }
   ],

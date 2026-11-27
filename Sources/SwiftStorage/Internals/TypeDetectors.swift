@@ -9,6 +9,10 @@ import Foundation
 import SQLiteSyntax
 import Synchronization
 
+func isEqual(_ t1: any Any.Type, _ t2: any Any.Type) -> Bool {
+    ObjectIdentifier(t1) == ObjectIdentifier(t2)
+}
+
 // MARK: - Primitives
 private let primitiveTypeLock = Mutex<Dictionary<ObjectIdentifier, (any PrimitiveType.Type)?>>([:])
 
@@ -120,7 +124,24 @@ extension RawRepresentable {
     static var rawValueType: Any.Type { RawValue.self }
 }
 
+// MARK: - Identifiable
+
+extension Identifiable {
+    static var identifierType: any Any.Type { ID.self }
+}
+
 // MARK: - Optionals
+
+func isOptional(_ t: any Any.Type) -> Bool { t is any OptionalType.Type }
+func unwrap(_ t: any Any.Type) -> (any Any.Type, Int) {
+    var t1 = t
+    var c = 0
+    while let o = t1 as? any OptionalType.Type {
+        t1 = o.wrappedType
+        c += 1
+    }
+    return (t1, c)
+}
 
 internal protocol OptionalType {
     static var wrappedType: Any.Type { get }
@@ -141,6 +162,13 @@ extension Optional: PrimitiveType where Wrapped: PrimitiveType {
 }
 
 // MARK: - Collections
+
+// Primitive types (String, Data, …) may conform to Sequence, but they're stored
+// as a single value and so are never multi-value.
+func isMultiValue(_ t: any Any.Type) -> Bool {
+    if isAnyPrimitiveType(t) { return false }
+    return t is any Sequence.Type
+}
 
 internal protocol ArrayType {
     static var elementType: Any.Type { get }

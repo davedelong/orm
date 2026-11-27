@@ -42,7 +42,7 @@ enum Species: String {
     case other
 }
 
-let schema = Schema(Meetup.self)
+let schema = try Schema(Meetup.self)
 //print(schema)
 
 //let url = URL(filePath: "/Users/dave/Desktop/schema.sql")

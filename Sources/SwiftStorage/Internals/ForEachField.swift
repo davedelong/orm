@@ -7,21 +7,25 @@
 
 import Foundation
 
-func fields(of type: any Any.Type) -> Array<(String, AnyKeyPath)> {
+enum FieldError: Error {
+    case unsupportedType(any Any.Type)
+}
+
+func fields(of type: any Any.Type) -> Array<(String, AnyKeyPath)>? {
     _openExistential(type, do: fields(of:))
 }
 
-func fields<T>(of type: T.Type = T.self) -> Array<(String, PartialKeyPath<T>)> {
+func fields<T>(of type: T.Type = T.self) -> Array<(String, PartialKeyPath<T>)>? {
     var all = Array<(String, PartialKeyPath<T>)>()
-    enumerateFields(of: type, using: {
+    let ok = enumerateFields(of: type, using: {
         all.append(($0, $1))
     })
-    return all
+    return ok ? all : nil
 }
 
-func enumerateFields<T>(of type: T.Type = T.self, using block: (String, PartialKeyPath<T>) -> Void) {
+func enumerateFields<T>(of type: T.Type = T.self, using block: (String, PartialKeyPath<T>) -> Void) -> Bool {
     var options: EachFieldOptions = [.ignoreUnknown]
-    _ = forEachFieldWithKeyPath(of: type, options: &options, body: { label, keyPath in
+    return forEachFieldWithKeyPath(of: type, options: &options, body: { label, keyPath in
         let string = String(cString: label)
         block(string, keyPath)
         return true
