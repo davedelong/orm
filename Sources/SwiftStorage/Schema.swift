@@ -84,13 +84,18 @@ public struct Schema {
         self.types = []
         
         while unprocessed.isEmpty == false {
-            let type = unprocessed.removeFirst()
+            // resolve away optionality, so that `T` and `T?` are the same core type
+            let type = unprocessed.removeFirst().resolvedTypeDescriptor
+            
             guard seen.insert(type.id).inserted == true else { continue }
             if type.isValid == false { throw .unsupportedType(type.rawType) }
-            guard type.isComposite else { continue }
             
-            self.types.append(type)
+            // queue transitive types first, so that collections' element types are reached too
             unprocessed.append(contentsOf: type.transitiveTypes)
+            
+            guard type.isComposite else { continue }
+
+            self.types.append(type)
         }
         
         if types.isEmpty {

@@ -180,12 +180,17 @@ struct SchemaTests {
         #expect(names.isSuperset(of: [
             "Q_SwiftStorageTests.Book",
             "Q_SwiftStorageTests.Author",       // via a single relationship
+            "Q_SwiftStorageTests.Chapter",      // only via `chapters: Array<Chapter>`
             "Q_SwiftStorageTests.Book_tags",
         ]))
-        withKnownIssue("Schema.init skips non-composite types before queueing their transitive types, so collection element types are never reached") {
-            // only reachable through `chapters: Array<Chapter>`, but Book_chapters references it
-            #expect(names.contains("Q_SwiftStorageTests.Chapter"))
-        }
+    }
+    
+    @Test
+    func schemaHasNoDuplicateTables() throws {
+        // Author is reached as `Author`, `Author?`, and `Set<Author>`
+        let schema = try Schema(Book.self)
+        let names = schema.storedTables.map(\.tableName.value)
+        #expect(names.count == Set(names).count, "\(names)")
     }
     
     @Test
