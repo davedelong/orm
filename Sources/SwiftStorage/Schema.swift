@@ -76,7 +76,7 @@ public struct Schema {
     internal var types: Array<TypeDescriptor>
     
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
-        var unprocessed = [TypeDescriptor(type: first)] + others.map { TypeDescriptor(type: $0) }
+        var unprocessed = [TypeDescriptor.for(first)] + others.map { TypeDescriptor.for($0) }
         var seen = Set<TypeDescriptor.ID>()
         
         self.types = []

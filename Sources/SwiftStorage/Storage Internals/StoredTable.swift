@@ -1,0 +1,169 @@
+//
+//  StoredTable.swift
+//  ORM
+//
+//  Created by Dave DeLong on 11/27/26.
+//
+
+
+import SQLiteSyntax
+
+internal struct StoredTable: Identifiable {
+    
+    enum Kind: Hashable {
+        case direct(TypeDescriptor)
+        case multiValue(TypeDescriptor, String)
+    }
+    
+    enum Column: Hashable {
+        case primaryKey(name: Name<SQLiteSyntax.Column>, type: TypeName, autoincrement: Bool)
+        case direct(name: Name<SQLiteSyntax.Column>, type: TypeName, canBeOptional: Bool)
+        case foreignKey(name: Name<SQLiteSyntax.Column>, target: TypeDescriptor, canBeOptional: Bool)
+    }
+    
+    var id: Kind { kind }
+    var kind: Kind
+    var columns: Array<Column>
+    var primaryKey: Array<Name<SQLiteSyntax.Column>>
+    
+    var tableName: Name<Table> {
+        switch kind {
+            case .direct(let t):
+                return Name("Q_\(t.resolvedTypeDescriptor.name)")
+            case .multiValue(let t, let f):
+                return Name("Q_\(t.resolvedTypeDescriptor.name)_\(f)")
+        }
+    }
+    
+    var create: CreateTableStatement {
+        var c = CreateTableStatement(name: tableName, ifNotExists: true)
+        for col in columns {
+            switch col {
+                case .primaryKey(let name, let type, let autoincrement):
+                    c.addPrimaryKey(name, type: type, autoincrement: autoincrement)
+                case .direct(let name, let type, let canBeOptional):
+                    c.addColumn(name, type: type, canBeNull: canBeOptional)
+                case .foreignKey(let name, let target, let canBeOptional):
+                    c.addForeignKey(name, references: Name("Q_\(target.resolvedTypeDescriptor.name)"), column: "id", canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
+            }
+        }
+        if primaryKey != ["id"] {
+            let keyColumns = primaryKey.map { IndexedColumn(target: .columnName($0)) }
+            c.constraints.append(TableConstraint(constraint: .key(columns: .list(kind: .primaryKey, indexedColumns: List(keyColumns)))))
+            c.options = [.strict]
+        }
+        return c
+    }
+    
+    static func tables(for type: TypeDescriptor) throws(SchemaError) -> Array<StoredTable> {
+        guard let fields = type.fields else { return [] }
+        
+        let base = try baseTable(for: type)
+        var tables = [base]
+        
+        for field in fields {
+            if field.type.isCollection {
+                tables.append(try relatedTable(for: type, field: field))
+            }
+        }
+        
+        return tables
+    }
+    
+    private static func baseTable(for type: TypeDescriptor) throws(SchemaError) -> StoredTable {
+        let name = Name<Table>(type.resolvedTypeDescriptor.name)
+        var columns = Array<Column>()
+        
+        if type.isIdentifiable == false {
+            columns.append(.primaryKey(name: "id", type: .integer, autoincrement: true))
+        }
+        
+        for field in type.fields ?? [] {
+            guard field.type.isValid else { throw .unsupportedType(field.type.rawType) }
+            guard field.type.isCollection == false else { continue }
+            
+            if field.name == "id" {
+                guard type.isIdentifiable else { throw .invalidFieldName(type.rawType, field.name) }
+                guard field.type.isOptional == false else { throw .identifierCannotBeOptional(type.rawType) }
+                guard field.type.isSingleValue else { throw .invalidIdentifierType(field.type.rawType) }
+            }
+            if field.type.optionalNestingLevel > 1 { throw .invalidNestedOptional(type.rawType, field.name) }
+            if let p = field.type.primitiveSingleValueType {
+                if field.name == "id" {
+                    columns.append(.primaryKey(name: Name(field.name), type: p.storageType, autoincrement: false))
+                } else {
+                    columns.append(.direct(name: Name(field.name), type: p.storageType, canBeOptional: field.type.isOptional))
+                }
+            } else {
+                // composite
+                columns.append(.foreignKey(name: Name(field.name), target: field.type.resolvedTypeDescriptor, canBeOptional: field.type.isOptional))
+            }
+        }
+        
+        return StoredTable(kind: .direct(type), columns: columns, primaryKey: ["id"])
+    }
+    
+    private static func relatedTable(for type: TypeDescriptor, field: TypeDescriptor.Field) throws(SchemaError) -> StoredTable {
+        let name = Name<Table>(type.resolvedTypeDescriptor.name + "_")
+        
+        var columns = Array<Column>()
+        var pk = Array<Name<SQLiteSyntax.Column>>()
+        
+        let keyType: TypeDescriptor?
+        let valueType: TypeDescriptor
+        let ordered: Bool
+
+        switch field.type.kind {
+            case .singleValue: fatalError()
+            case .composite: fatalError()
+            case .unknown: fatalError()
+
+            case .set(let element):
+                keyType = nil
+                valueType = element
+                ordered = false
+            case .array(let element):
+                keyType = nil
+                valueType = element
+                ordered = true
+            case .dictionary(let key, let value):
+                keyType = key
+                valueType = value
+                ordered = false
+        }
+
+        if field.type.isOptional { throw .multiValueFieldsCannotBeOptional(type.rawType, field.name) }
+        if valueType.isCollection { throw .multiValueFieldsCannotBeNested(type.rawType, field.name) }
+        if valueType.isOptional { throw .multiValueFieldsCannotNestOptionals(type.rawType, field.name) }
+        
+        pk.append("owner")
+        columns.append(.foreignKey(name: "owner", target: type, canBeOptional: false))
+
+        if let keyType {
+            if keyType.isOptional { throw .dictionaryKeyCannotBeOptional(type.rawType, field.name) }
+            guard let primitiveType = keyType.primitiveSingleValueType else { throw .dictionaryKeyMustBePrimitive(type.rawType, field.name) }
+            pk.append("key")
+            columns.append(.direct(name: "key", type: primitiveType.storageType, canBeOptional: false))
+        }
+
+        if ordered {
+            pk.append("order")
+            columns.append(.direct(name: "order", type: .integer, canBeOptional: false))
+        }
+
+        if pk.count == 1 { pk.append("value") }
+        if let primitiveType = valueType.primitiveSingleValueType {
+            columns.append(.direct(name: "value", type: primitiveType.storageType, canBeOptional: false))
+        } else if valueType.isComposite {
+            columns.append(.foreignKey(name: "value", target: valueType, canBeOptional: false))
+        } else {
+            fatalError()
+        }
+        
+        return StoredTable(kind: .multiValue(type, field.name), columns: columns, primaryKey: pk)
+    }
+}
+
+extension TypeDescriptor {
+    fileprivate var baseTableName: Name<SQLiteSyntax.Table> { Name("Q_\(resolvedTypeDescriptor.name)") }
+}

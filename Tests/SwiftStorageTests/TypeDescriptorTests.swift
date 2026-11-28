@@ -18,12 +18,12 @@ struct TypeDescriptorTests {
             let name: String
         }
         
-        let d = TypeDescriptor(type: T.self)
+        let d = TypeDescriptor.for(T.self)
         #expect(d.fields?.count == 1)
         #expect(d.fields?[0].name == "name")
         #expect(d.fields?[0].keyPath == \T.name)
         #expect(d.fields?[0].type.isOptional == false)
-        #expect(d.fields?[0].type.isPrimitive == true)
+        #expect(d.fields?[0].type.isSingleValue == true)
         #expect(d.fields?[0].type.resolvedType == String.self)
 //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
@@ -34,12 +34,12 @@ struct TypeDescriptorTests {
             let name: String?
         }
         
-        let d = TypeDescriptor(type: T.self)
+        let d = TypeDescriptor.for(T.self)
         #expect(d.fields?.count == 1)
         #expect(d.fields?[0].name == "name")
         #expect(d.fields?[0].keyPath == \T.name)
         #expect(d.fields?[0].type.isOptional == true)
-        #expect(d.fields?[0].type.isPrimitive == true)
+        #expect(d.fields?[0].type.isSingleValue == true)
         #expect(d.fields?[0].type.resolvedType == String.self)
         //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
@@ -50,7 +50,7 @@ struct TypeDescriptorTests {
             let name: Set<String>?
         }
         
-        let d = TypeDescriptor(type: T.self)
+        let d = TypeDescriptor.for(T.self)
         #expect(d.fields?.count == 1)
         #expect(d.fields?[0].name == "name")
         #expect(d.fields?[0].keyPath == \T.name)
@@ -65,7 +65,7 @@ struct TypeDescriptorTests {
             let name: Array<String>?
         }
         
-        let d = TypeDescriptor(type: T.self)
+        let d = TypeDescriptor.for(T.self)
         #expect(d.fields?.count == 1)
         #expect(d.fields?[0].name == "name")
         #expect(d.fields?[0].keyPath == \T.name)
@@ -80,7 +80,7 @@ struct TypeDescriptorTests {
             let name: Dictionary<String, String>?
         }
         
-        let d = TypeDescriptor(type: T.self)
+        let d = TypeDescriptor.for(T.self)
         #expect(d.fields?.count == 1)
         #expect(d.fields?[0].name == "name")
         #expect(d.fields?[0].keyPath == \T.name)
@@ -92,7 +92,7 @@ struct TypeDescriptorTests {
     @Test
     func tupleTypeDescriptor() {
         
-        let d = TypeDescriptor(type: (Int, String).self)
+        let d = TypeDescriptor.for((Int, String).self)
         #expect(d.name == "(Swift.Int, Swift.String)")
         
         #expect(d.fields?.count == 2)

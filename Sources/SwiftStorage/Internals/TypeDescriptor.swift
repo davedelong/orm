@@ -6,16 +6,29 @@
 //
 
 import Foundation
+import Synchronization
 import SQLiteSyntax
 
-internal struct TypeDescriptor: Identifiable, Equatable {
+internal struct TypeDescriptor: Identifiable, Equatable, Hashable, Sendable {
     
     static func ==(lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     
-    indirect enum Kind: Equatable {
+    private static let types = Mutex<Dictionary<TypeDescriptor.ID, TypeDescriptor>>([:])
+    
+    static func `for`(_ type: any Any.Type) -> Self {
+        return types.withLock { known in
+            let id = ObjectIdentifier(type)
+            if let e = known[id] { return e }
+            let d = TypeDescriptor(type: type)
+            known[d.id] = d
+            return d
+        }
+    }
+    
+    indirect enum Kind: Equatable, Hashable, Sendable {
         static func ==(lhs: Self, rhs: Self) -> Bool {
             switch (lhs, rhs) {
-                case (.primitive, .primitive): return true
+                case (.singleValue, .singleValue): return true
                 case (.set(let l), .set(let r)): return l == r
                 case (.array(let l), .array(let r)): return l == r
                 case (.dictionary(let lK, let lV), .dictionary(let rK, let rV)): return lK == rK && lV == rV
@@ -25,7 +38,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
             }
         }
         
-        case primitive
+        case singleValue
         case set(TypeDescriptor)
         case array(TypeDescriptor)
         case dictionary(TypeDescriptor, TypeDescriptor)
@@ -33,7 +46,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
         case unknown
     }
     
-    struct Field: Equatable {        
+    struct Field: Equatable, Hashable, Sendable {
         let name: String
         let keyPath: AnyKeyPath
         let type: TypeDescriptor
@@ -41,7 +54,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
         init(name: String, keyPath: AnyKeyPath) {
             self.name = name
             self.keyPath = keyPath
-            self.type = TypeDescriptor(type: keyPath.erasedValueType)
+            self.type = TypeDescriptor.for(keyPath.erasedValueType)
         }
     }
     
@@ -52,7 +65,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
     
     var transitiveTypes: Array<TypeDescriptor> {
         switch kind {
-            case .primitive: return []
+            case .singleValue: return []
             case .set(let e): return [e]
             case .array(let e): return [e]
             case .dictionary(let k, let v): return [k, v]
@@ -70,7 +83,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
     
     var resolvedTypeDescriptor: TypeDescriptor {
         if resolvedType == rawType { return self }
-        return TypeDescriptor(type: resolvedType)
+        return TypeDescriptor.for(resolvedType)
     }
     
     let optionalNestingLevel: Int
@@ -84,15 +97,15 @@ internal struct TypeDescriptor: Identifiable, Equatable {
     }
     
     var isIdentifiable: Bool { idField != nil }
-    var isPrimitive: Bool {
-        if case .primitive = kind { return true }
+    var isSingleValue: Bool {
+        if case .singleValue = kind { return true }
         return false
     }
     var isComposite: Bool {
         if case .composite = kind { return true }
         return false
     }
-    var primitiveType: (any PrimitiveType.Type)? { resolvedType as? any PrimitiveType.Type }
+    var primitiveSingleValueType: (any PrimitiveType.Type)? { resolvedType as? any PrimitiveType.Type }
     
     var fields: Array<Field>? {
         if case .composite(let fields) = kind { return fields }
@@ -105,7 +118,7 @@ internal struct TypeDescriptor: Identifiable, Equatable {
         return fields.first(where: { $0.name == "id" })
     }
     
-    init(type: any Any.Type) {
+    private init(type: any Any.Type) {
         self.id = ObjectIdentifier(type)
         self.name = String(reflecting: type)
         self.rawType = type
@@ -116,19 +129,19 @@ internal struct TypeDescriptor: Identifiable, Equatable {
         if let p = underlyingPrimitiveType(o) {
             // this normally points to String, Int, etc
             // but will unwrap RawRepresentables to their most primitive RawValue type
-            self.kind = .primitive
+            self.kind = .singleValue
             self.resolvedType = p
         } else if let s = o as? any SetType.Type {
-            let elementType = TypeDescriptor(type: s.elementType)
+            let elementType = TypeDescriptor.for(s.elementType)
             self.kind = .set(elementType)
             self.resolvedType = s
         } else if let a = o as? any ArrayType.Type {
-            let elementType = TypeDescriptor(type: a.elementType)
+            let elementType = TypeDescriptor.for(a.elementType)
             self.kind = .array(elementType)
             self.resolvedType = a
         } else if let d = o as? any DictionaryType.Type {
-            let keyType = TypeDescriptor(type: d.keyType)
-            let valueType = TypeDescriptor(type: d.valueType)
+            let keyType = TypeDescriptor.for(d.keyType)
+            let valueType = TypeDescriptor.for(d.valueType)
             self.kind = .dictionary(keyType, valueType)
             self.resolvedType = d
         } else if let namesAndKeyPaths = SwiftStorage.fields(of: o) {
@@ -140,4 +153,10 @@ internal struct TypeDescriptor: Identifiable, Equatable {
             self.resolvedType = o
         }
     }
+    
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }
+
+extension AnyKeyPath: @retroactive @unchecked Sendable { }

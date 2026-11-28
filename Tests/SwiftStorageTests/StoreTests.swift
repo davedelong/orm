@@ -141,7 +141,7 @@ struct StoreTests {
 
     @Test
     func identifiableTypeTable() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: StorePerson.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(StorePerson.self))
 
         #expect(table.name.value == "Q_SwiftStorageTests.StorePerson")
 
@@ -151,7 +151,7 @@ struct StoreTests {
 
     @Test
     func unidentifiedTypeTable() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: StoreNote.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(StoreNote.self))
 
         let columns = try columnDefinitions(of: table)
         #expect(columns.map { $0.name.value } == ["id", "text", "pinned"])
@@ -163,14 +163,14 @@ struct StoreTests {
             let name: String
             let id: String
         }
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Late.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Late.self))
         let columns = try columnDefinitions(of: table)
         #expect(columns.first?.name.value == "id")
     }
 
     @Test
     func createTableSQL() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: StorePerson.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(StorePerson.self))
         let sql = try table.create.sql()
 
         #expect(sql.hasPrefix("CREATE TABLE IF NOT EXISTS"))
@@ -182,7 +182,7 @@ struct StoreTests {
 
     @Test
     func dropTableSQL() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: StoreNote.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(StoreNote.self))
         let sql = try table.drop.sql()
 
         #expect(sql.hasPrefix("DROP TABLE IF EXISTS"))
@@ -193,7 +193,7 @@ struct StoreTests {
     func tableRejectsEmptyType() {
         struct Empty { }
         #expect(throws: SchemaError.emptyType(Empty.self)) {
-            try SwiftStorage.StoredTable(type: TypeDescriptor(type: Empty.self))
+            try SwiftStorage.StoredTable(type: TypeDescriptor.for(Empty.self))
         }
     }
 
@@ -201,7 +201,7 @@ struct StoreTests {
     func tableRejectsClass() {
         class C { var a = "" }
         #expect(throws: SchemaError.unsupportedType(C.self)) {
-            try SwiftStorage.StoredTable(type: TypeDescriptor(type: C.self))
+            try SwiftStorage.StoredTable(type: TypeDescriptor.for(C.self))
         }
     }
 

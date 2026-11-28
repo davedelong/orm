@@ -150,7 +150,7 @@ struct RelationshipTableTests {
 
     @Test
     func requiredSingleRelationshipCascades() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Book.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
         let author = try #require(column("author", in: table))
         let sql = try author.sql()
 
@@ -161,7 +161,7 @@ struct RelationshipTableTests {
 
     @Test
     func optionalSingleRelationshipSetsNull() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Book.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
         let editor = try #require(column("editor", in: table))
         let sql = try editor.sql()
 
@@ -172,7 +172,7 @@ struct RelationshipTableTests {
 
     @Test
     func singleRelationshipColumnMatchesTargetIDType() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Book.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
         // RelAuthor's id is a String, so the foreign key column must be TEXT under STRICT
         #expect(column("author", in: table)?.typeName == .text)
         #expect(column("editor", in: table)?.typeName == .text)
@@ -183,13 +183,13 @@ struct RelationshipTableTests {
         struct Bookmark {
             let chapter: Chapter
         }
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Bookmark.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Bookmark.self))
         #expect(column("chapter", in: table)?.typeName == .integer)
     }
 
     @Test
     func multiValueFieldsDoNotAddBaseTableColumns() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor(type: Book.self))
+        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
         #expect(table.create.columns.map(\.name.value) == ["id", "title", "author", "editor"])
     }
 
@@ -232,11 +232,11 @@ struct RelationshipTableTests {
     // MARK: - Helpers
 
     private func relationshipTables(for type: any Any.Type) throws -> Array<SwiftStorage.StoredTable> {
-        return try SwiftStorage.StoredTable.relationshipTables(for: TypeDescriptor(type: type))
+        return try SwiftStorage.StoredTable.relationshipTables(for: TypeDescriptor.for(type))
     }
 
     private func relationshipTable(_ type: any Any.Type, _ fieldName: String) throws -> SwiftStorage.StoredTable {
-        let owner = TypeDescriptor(type: type)
+        let owner = TypeDescriptor.for(type)
         let field = try #require(owner.fields?.first(where: { $0.name == fieldName }))
         return try SwiftStorage.StoredTable(owner: owner, field: field)
     }
