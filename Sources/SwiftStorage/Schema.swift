@@ -10,11 +10,19 @@ import Foundation
 public enum SchemaError: Error, Equatable {
     public static func ==(lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-            case (.emptySchema, .emptySchema): return true
-            case (.unsupportedType(let l), .unsupportedType(let r)): return isEqual(l, r)
-            case (.emptyType(let l), .emptyType(let r)): return isEqual(l, r)
-            case (.invalidIdentifierType(let l), .invalidIdentifierType(let r)): return isEqual(l, r)
-            case (.identifierCannotBeOptional(let l), .identifierCannotBeOptional(let r)): return isEqual(l, r)
+            case (.emptySchema, .emptySchema):
+                return true
+            case (.unsupportedType(let l), .unsupportedType(let r)):
+                return isEqual(l, r)
+            case (.emptyType(let l), .emptyType(let r)):
+                return isEqual(l, r)
+                
+            case (.invalidFieldName(let lT, let lN), .invalidFieldName(let rT, let rN)):
+                return isEqual(lT, rT) && lN == rN
+            case (.invalidIdentifierType(let l), .invalidIdentifierType(let r)):
+                return isEqual(l, r)
+            case (.identifierCannotBeOptional(let l), .identifierCannotBeOptional(let r)):
+                return isEqual(l, r)
             case (.invalidNestedOptional(let lT, let lN), .invalidNestedOptional(let rT, let rN)):
                 return isEqual(lT, rT) && lN == rN
                 
@@ -29,7 +37,8 @@ public enum SchemaError: Error, Equatable {
             case (.dictionaryKeyMustBePrimitive(let lT, let lN), .dictionaryKeyMustBePrimitive(let rT, let rN)):
                 return isEqual(lT, rT) && lN == rN
             
-            default: return false
+            default:
+                return false
         }
     }
     
@@ -67,31 +76,26 @@ public struct Schema {
     internal var types: Array<TypeDescriptor>
     
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
-        var unprocessed = [first] + others
+        var unprocessed = [TypeDescriptor(type: first)] + others.map { TypeDescriptor(type: $0) }
         var seen = Set<TypeDescriptor.ID>()
         
         self.types = []
         
         while unprocessed.isEmpty == false {
-            let next = unprocessed.removeFirst()
-            if isAnyPrimitiveType(next) { continue }
+            let type = unprocessed.removeFirst()
+            guard seen.insert(type.id).inserted == true else { continue }
+            if type.isValid == false { throw .unsupportedType(type.rawType) }
+            guard type.isComposite else { continue }
             
-            let t = TypeDescriptor(type: next)
-            guard seen.insert(t.id).inserted == true else { continue }
-            self.types.append(t)
-            
-            let additional = t.fields.flatMap(\.transitiveTypes)
-            unprocessed.append(contentsOf: additional)
+            self.types.append(type)
+            unprocessed.append(contentsOf: type.transitiveTypes)
         }
         
         if types.isEmpty {
             throw .emptySchema
         }
-        for type in types {
-            try type.validate()
-        }
     }
     
-    public var coreTypes: Array<any Any.Type> { types.map(\.baseType) }
+    public var coreTypes: Array<any Any.Type> { types.map(\.rawType) }
     
 }

@@ -21,7 +21,7 @@ public actor Store {
         }
         var related = Array<Table>()
         for type in schema.types {
-            related.append(contentsOf: try Table.relationshipTables(for: type, baseTables: &tables))
+            related.append(contentsOf: try Table.relationshipTables(for: type))
         }
         self.tables = tables + related
         
@@ -36,73 +36,71 @@ internal struct Table {
         try Table(type: type)
     }
     
-    static func relationshipTables(for type: TypeDescriptor, baseTables: inout Array<Table>) throws(SchemaError) -> Array<Table> {        
+    static func relationshipTables(for type: TypeDescriptor) throws(SchemaError) -> Array<Table> {
+        guard let fields = type.fields else { return [] }
         var tables = Array<Table>()
-        for field in type.fields {
-            guard field.primitiveType == nil else { continue }
-            // this is a relationship
-            if field.cardinality == .single { continue }
-            
-            let t = try Table(owner: type, field: field)
-            tables.append(t)
+        
+        for field in fields {
+            switch field.type.kind {
+                case .primitive:
+                    continue
+                case .set:
+                    let t = try Table(owner: type, field: field)
+                    tables.append(t)
+                case .array:
+                    let t = try Table(owner: type, field: field)
+                    tables.append(t)
+                case .dictionary:
+                    let t = try Table(owner: type, field: field)
+                    tables.append(t)
+                case .composite:
+                    // a to-one relationship
+                    continue
+                case .unknown:
+                    continue
+            }
         }
         
         return tables
     }
     
     private static func column(for field: TypeDescriptor.Field, on type: TypeDescriptor) throws(SchemaError) -> ColumnDefinition? {
-        if field.name == "id" {
-            // identifiable
-            if let idType = type.identifierType {
-                guard isAnyPrimitiveType(idType) else { throw .invalidIdentifierType(type.baseType) }
-                if field.isOptional { throw .identifierCannotBeOptional(type.baseType) }
-            } else {
-                // has a field called "id" but is not Identifiable
-                throw .invalidFieldName(type.baseType, field.name)
-            }
-        }
-        if field.optionalNesting > 1 { throw .invalidNestedOptional(type.baseType, field.name) }
-        
-        if case .keyed(let keyType) = field.cardinality {
-            if isOptional(keyType) { throw .dictionaryKeyCannotBeOptional(type.baseType, field.name) }
-            guard isAnyPrimitiveType(keyType) else { throw .dictionaryKeyMustBePrimitive(type.baseType, field.name) }
-        }
-        if field.cardinality != .single {
-            if field.isOptional { throw .multiValueFieldsCannotBeOptional(type.baseType, field.name) }
-            if isMultiValue(field.referencedType) { throw .multiValueFieldsCannotBeNested(type.baseType, field.name) }
-            if isOptional(field.referencedType) { throw .multiValueFieldsCannotNestOptionals(type.baseType, field.name) }
-        }
-        
-        if let fieldType = field.primitiveType {
-            var column = ColumnDefinition(Name(field.name), type: fieldType)
-            if field.name == "id" && type.isIdentifiable {
-                // PRIMARY KEY
-                column.constraints.append(ColumnConstraint(name: nil, constraint: .primaryKey()))
-            } else if field.isOptional == false {
-                // NOT NULL
-                column.constraints.append(ColumnConstraint(name: nil, constraint: .notNull(nil)))
-            }
-            if fieldType == .text {
-                column.constraints.append(ColumnConstraint(constraint: .collate("utf8")))
-            }
-            return column
-        } else if field.cardinality == .single {
-            // relationship
-            var column = ColumnDefinition(name: Name(field.name), typeName: .integer)
-            
-            if field.isOptional == false {
-                column.constraints.append(ColumnConstraint(constraint: .notNull(nil)))
-            }
-            
-            let target = TypeDescriptor(type: field.referencedType)
-            let action = field.isOptional ? ForeignKey.ActionsElement.Action.setNull : .cascade
-            let fk = ForeignKey(foreignTable: target.baseTableName, columns: ["id"], actions: [.on(on: .delete, action: action)])
-            column.constraints.append(ColumnConstraint(constraint: .foreignKey(fk)))
-            
-            return column
-        } else {
-            // nothing to return, because multi-value fields point *back* to this table
-            return nil
+        switch field.type.kind {
+            case .primitive:
+                if field.name == "id" {
+                    guard type.isIdentifiable else { throw .invalidFieldName(type.rawType, field.name) }
+                    guard field.type.isOptional == false else { throw .identifierCannotBeOptional(type.rawType) }
+                }
+                if field.type.optionalNestingLevel > 1 { throw .invalidNestedOptional(type.rawType, field.name) }
+                guard let p = field.type.primitiveType else { fatalError("primitive field with no primitive type?!") }
+                
+                var c = ColumnDefinition(Name(field.name), type: p.storageType, canBeNull: field.type.isOptional)
+                if field.name == "id" {
+                    c.constraints.append(ColumnConstraint(constraint: .primaryKey()))
+                }
+                if c.typeName == .text {
+                    c.constraints.append(ColumnConstraint(constraint: .collate("utf8")))
+                }
+                return c
+            case .composite:
+                if field.name == "id" {
+                    throw type.isIdentifiable ? .invalidIdentifierType(type.rawType) : .invalidFieldName(type.rawType, field.name)
+                }
+                if field.type.optionalNestingLevel > 1 { throw .invalidNestedOptional(type.rawType, field.name) }
+                
+                let targetType = field.type.idField?.type.primitiveType?.storageType ?? .integer
+                var c = ColumnDefinition(Name(field.name), type: targetType, canBeNull: field.type.isOptional)
+                let fk = ForeignKey(foreignTable: field.type.baseTableName, columns: ["id"], actions: [
+                    .on(on: .delete, action: field.type.isOptional ? .setNull : .cascade)
+                ])
+                c.constraints.append(ColumnConstraint(constraint: .foreignKey(fk)))
+                return c
+                
+            case .unknown:
+                throw .unsupportedType(field.type.rawType)
+                
+            default:
+                return nil
         }
     }
     
@@ -116,8 +114,8 @@ internal struct Table {
     var deleteRowTemplate: DeleteStatement?
     
     init(type: TypeDescriptor) throws(SchemaError) {
-        if type.isInvalid { throw .unsupportedType(type.baseType) }
-        if type.fields.isEmpty { throw .emptyType(type.baseType) }
+        guard let fields = type.fields else { throw .unsupportedType(type.rawType) }
+        if fields.isEmpty { throw .emptyType(type.rawType) }
         
         var columns = Array<ColumnDefinition>()
         
@@ -125,15 +123,15 @@ internal struct Table {
             columns.append(ColumnDefinition(name: "id", typeName: .integer, constraints: [ColumnConstraint(constraint: .primaryKey(autoincrement: true))]))
         }
         
-        for field in type.fields {
+        for field in fields {
             if let col = try Self.column(for: field, on: type) {
                 columns.append(col)
             }
         }
         
-        guard columns.count > 0 else { throw .emptyType(type.baseType) }
+        guard columns.count > 0 else { throw .emptyType(type.rawType) }
         // move the "id" field to be first
-        if let i = columns.firstIndex(where: { $0.name == "id" }) {
+        if let i = columns.firstIndex(where: { $0.name == "id" }), i > 0 {
             columns.moveSubranges(RangeSet(i ..< i+1), to: 0)
         }
         
@@ -147,11 +145,39 @@ internal struct Table {
     }
     
     init(owner: TypeDescriptor, field: TypeDescriptor.Field) throws(SchemaError) {
-        self.name = Name(owner.baseTableName.value + "_" + field.name)
+        let keyType: TypeDescriptor?
+        let valueType: TypeDescriptor
+        let ordered: Bool
         
+        switch field.type.kind {
+            case .primitive: fatalError()
+            case .composite: fatalError()
+            case .unknown: fatalError()
+                
+            case .set(let element):
+                keyType = nil
+                valueType = element
+                ordered = false
+            case .array(let element):
+                keyType = nil
+                valueType = element
+                ordered = true
+            case .dictionary(let key, let value):
+                keyType = key
+                valueType = value
+                ordered = false
+        }
+        
+        if field.type.isOptional { throw .multiValueFieldsCannotBeOptional(owner.rawType, field.name) }
+        if valueType.isCollection { throw .multiValueFieldsCannotBeNested(owner.rawType, field.name) }
+        if valueType.isOptional { throw .multiValueFieldsCannotNestOptionals(owner.rawType, field.name) }
+        
+        var primaryKeys: Array<Name<Column>> = ["owner"]
+        
+        self.name = Name(owner.baseTableName.value + "_" + field.name)
         self.create = CreateTableStatement(name: name, ifNotExists: true)
         
-        let ownerIDType = owner.idField?.primitiveType ?? .integer
+        let ownerIDType = owner.idField?.type.primitiveType?.storageType ?? .integer
         self.create.addForeignKey("owner",
                                   references: owner.baseTableName,
                                   column: "id",
@@ -160,37 +186,37 @@ internal struct Table {
                                   onUpdate: nil,
                                   onDelete: .cascade)
         
-        
-        switch field.cardinality {
-            case .single:
-                fatalError()
-            case .manyUnordered:
-                break
-                
-            case .manyOrdered:
-                self.create.addColumn("order", type: .integer, canBeNull: false)
-                break
-                
-            case .keyed(let key):
-                // "valueType" refers to the key, not the value
-                let keyType = TypeDescriptor(type: key)
-                guard let keyPrimitiveType = keyType.primitiveType else { fatalError() }
-                self.create.addColumn("key", type: keyPrimitiveType, canBeNull: false)
+        if let keyType {
+            if keyType.isOptional { throw .dictionaryKeyCannotBeOptional(owner.rawType, field.name) }
+            guard let primitiveType = keyType.primitiveType else { throw .dictionaryKeyMustBePrimitive(owner.rawType, field.name) }
+            primaryKeys.append("key")
+            self.create.addColumn("key", type: primitiveType.storageType, canBeNull: false)
         }
         
-        let valueType = TypeDescriptor(type: field.referencedType)
+        if ordered {
+            primaryKeys.append("order")
+            self.create.addColumn("order", type: .integer, canBeNull: false)
+        }
+        
+        if primaryKeys.count == 1 { primaryKeys.append("value") }
         if let primitiveType = valueType.primitiveType {
-            self.create.addColumn("value", type: primitiveType, canBeNull: false)
+            self.create.addColumn("value", type: primitiveType.storageType, canBeNull: false)
+        } else if valueType.isComposite {
+            let type = valueType.idField?.type.primitiveType?.storageType ?? .integer
+            self.create.addForeignKey("value", references: valueType.baseTableName, column: "id", type: type, canBeNull: false, onUpdate: nil, onDelete: .cascade)
         } else {
-            let valueIDType = valueType.idField?.primitiveType ?? .integer
-            self.create.addForeignKey("value", references: valueType.baseTableName, column: "id", type: valueIDType, canBeNull: false, onUpdate: nil, onDelete: .cascade)
+            fatalError()
         }
         
-        self.drop = DropTableStatement(tableName: name)
+        let keyColumns = primaryKeys.map { IndexedColumn(target: .columnName($0)) }
+        self.create.constraints.append(TableConstraint(constraint: .key(columns: .list(kind: .primaryKey, indexedColumns: List(keyColumns)))))
+        self.create.options = [.strict]
+
+        self.drop = DropTableStatement(ifExists: true, tableName: name)
     }
     
 }
 
 extension TypeDescriptor {
-    fileprivate var baseTableName: Name<SQLiteSyntax.Table> { Name("SS_\(name)") }
+    fileprivate var baseTableName: Name<SQLiteSyntax.Table> { Name("Q_\(resolvedTypeDescriptor.name)") }
 }

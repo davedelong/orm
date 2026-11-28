@@ -75,7 +75,7 @@ struct StoreTests {
     func identifiableTypeTable() throws {
         let table = try SwiftStorage.Table(type: TypeDescriptor(type: StorePerson.self))
 
-        #expect(table.name.value == "SS_SwiftStorageTests.StorePerson")
+        #expect(table.name.value == "Q_SwiftStorageTests.StorePerson")
 
         let columns = try columnDefinitions(of: table)
         #expect(columns.map { $0.name.value } == ["id", "name", "nickname"])
@@ -106,7 +106,7 @@ struct StoreTests {
         let sql = try table.create.sql()
 
         #expect(sql.hasPrefix("CREATE TABLE IF NOT EXISTS"))
-        #expect(sql.contains("SS_SwiftStorageTests.StorePerson"))
+        #expect(sql.contains("Q_SwiftStorageTests.StorePerson"))
         #expect(sql.contains("PRIMARY KEY"))
         #expect(sql.contains("NOT NULL"))
         #expect(sql.hasSuffix("STRICT"))
@@ -118,7 +118,7 @@ struct StoreTests {
         let sql = try table.drop.sql()
 
         #expect(sql.hasPrefix("DROP TABLE IF EXISTS"))
-        #expect(sql.contains("SS_SwiftStorageTests.StoreNote"))
+        #expect(sql.contains("Q_SwiftStorageTests.StoreNote"))
     }
 
     @Test

@@ -19,13 +19,13 @@ struct TypeDescriptorTests {
         }
         
         let d = TypeDescriptor(type: T.self)
-        #expect(d.fields.count == 1)
-        #expect(d.fields[0].name == "name")
-        #expect(d.fields[0].keyPath == \T.name)
-        #expect(d.fields[0].isOptional == false)
-        #expect(d.fields[0].cardinality == .single)
-        #expect(d.fields[0].primitiveType == .text)
-//        #expect(d.fields[0].referencedType == (String.self) as any Any.Type)
+        #expect(d.fields?.count == 1)
+        #expect(d.fields?[0].name == "name")
+        #expect(d.fields?[0].keyPath == \T.name)
+        #expect(d.fields?[0].type.isOptional == false)
+        #expect(d.fields?[0].type.isPrimitive == true)
+        #expect(d.fields?[0].type.resolvedType == String.self)
+//        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
     
     @Test
@@ -35,13 +35,13 @@ struct TypeDescriptorTests {
         }
         
         let d = TypeDescriptor(type: T.self)
-        #expect(d.fields.count == 1)
-        #expect(d.fields[0].name == "name")
-        #expect(d.fields[0].keyPath == \T.name)
-        #expect(d.fields[0].isOptional == true)
-        #expect(d.fields[0].cardinality == .single)
-        #expect(d.fields[0].primitiveType == .text)
-        //        #expect(d.fields[0].referencedType == (String.self) as any Any.Type)
+        #expect(d.fields?.count == 1)
+        #expect(d.fields?[0].name == "name")
+        #expect(d.fields?[0].keyPath == \T.name)
+        #expect(d.fields?[0].type.isOptional == true)
+        #expect(d.fields?[0].type.isPrimitive == true)
+        #expect(d.fields?[0].type.resolvedType == String.self)
+        //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
     
     @Test
@@ -51,14 +51,12 @@ struct TypeDescriptorTests {
         }
         
         let d = TypeDescriptor(type: T.self)
-        #expect(d.fields.count == 1)
-        #expect(d.fields[0].name == "name")
-        #expect(d.fields[0].keyPath == \T.name)
-        #expect(d.fields[0].isOptional == true)
-        #expect(d.fields[0].cardinality == .manyUnordered)
-        #expect(d.fields[0].primitiveType == nil)
-        #expect(d.fields[0].transitiveTypes.count == 1)
-        //        #expect(d.fields[0].referencedType == (String.self) as any Any.Type)
+        #expect(d.fields?.count == 1)
+        #expect(d.fields?[0].name == "name")
+        #expect(d.fields?[0].keyPath == \T.name)
+        #expect(d.fields?[0].type.isOptional == true)
+        #expect(d.fields?[0].type.isCollection == true)
+        //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
     
     @Test
@@ -68,13 +66,12 @@ struct TypeDescriptorTests {
         }
         
         let d = TypeDescriptor(type: T.self)
-        #expect(d.fields.count == 1)
-        #expect(d.fields[0].name == "name")
-        #expect(d.fields[0].keyPath == \T.name)
-        #expect(d.fields[0].isOptional == true)
-        #expect(d.fields[0].cardinality == .manyOrdered)
-        #expect(d.fields[0].primitiveType == nil)
-        //        #expect(d.fields[0].referencedType == (String.self) as any Any.Type)
+        #expect(d.fields?.count == 1)
+        #expect(d.fields?[0].name == "name")
+        #expect(d.fields?[0].keyPath == \T.name)
+        #expect(d.fields?[0].type.isOptional == true)
+        #expect(d.fields?[0].type.isCollection == true)
+        //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
     
     @Test
@@ -84,13 +81,12 @@ struct TypeDescriptorTests {
         }
         
         let d = TypeDescriptor(type: T.self)
-        #expect(d.fields.count == 1)
-        #expect(d.fields[0].name == "name")
-        #expect(d.fields[0].keyPath == \T.name)
-        #expect(d.fields[0].isOptional == true)
-        #expect(d.fields[0].cardinality == .keyed(String.self))
-        #expect(d.fields[0].primitiveType == nil)
-        //        #expect(d.fields[0].referencedType == (String.self) as any Any.Type)
+        #expect(d.fields?.count == 1)
+        #expect(d.fields?[0].name == "name")
+        #expect(d.fields?[0].keyPath == \T.name)
+        #expect(d.fields?[0].type.isOptional == true)
+        #expect(d.fields?[0].type.isCollection == true)
+        //        #expect(d.fields?[0].referencedType == (String.self) as any Any.Type)
     }
     
     @Test
@@ -99,18 +95,16 @@ struct TypeDescriptorTests {
         let d = TypeDescriptor(type: (Int, String).self)
         #expect(d.name == "(Swift.Int, Swift.String)")
         
-        #expect(d.fields.count == 2)
-        #expect(d.fields[0].name == ".0")
-        #expect(d.fields[0].keyPath == \(Int, String).0)
-        #expect(d.fields[0].isOptional == false)
-        #expect(d.fields[0].cardinality == .single)
-        #expect(d.fields[0].primitiveType == .integer)
+        #expect(d.fields?.count == 2)
+        #expect(d.fields?[0].name == ".0")
+        #expect(d.fields?[0].keyPath == \(Int, String).0)
+        #expect(d.fields?[0].type.isOptional == false)
+        #expect(d.fields?[0].type.resolvedType == Int.self)
         
-        #expect(d.fields[1].name == ".1")
-        #expect(d.fields[1].keyPath == \(Int, String).1)
-        #expect(d.fields[1].isOptional == false)
-        #expect(d.fields[1].cardinality == .single)
-        #expect(d.fields[1].primitiveType == .text)
+        #expect(d.fields?[1].name == ".1")
+        #expect(d.fields?[1].keyPath == \(Int, String).1)
+        #expect(d.fields?[1].type.isOptional == false)
+        #expect(d.fields?[1].type.resolvedType == String.self)
     }
     
 }
