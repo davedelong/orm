@@ -25,20 +25,28 @@ public actor Store {
     private let connection: Connection
 
     /// Opens (or creates) the database at `location` and creates any of the schema's tables that don't exist yet.
-    public init(schema: Schema, location: Location = .memory) throws(SQLiteError) {
+    public init(schema: Schema, location: Location = .memory) throws(StoreError) {
         self.schema = schema
         self.location = location
         self.tables = schema.storedTables
 
-        self.connection = try Connection(location: location)
         do {
+            self.connection = try Connection(location: location)
+            let existing = try self.connection.tables
+            print(existing)
             try self.connection.transaction { handle in
                 for table in tables {
-                    let sql = try! table.create.sql()
-                    try! handle.execute(sql)
+                    let sql = try table.create.sql()
+                    try handle.execute(sql)
                 }
             }
-        } catch { }
+        } catch {
+            throw .init(error)
+        }
+        
     }
 
+    public func save<A, each T>(_ first: A, _ others: repeat each T) {
+        
+    }
 }

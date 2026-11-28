@@ -7,6 +7,7 @@
 
 import Foundation
 import SQLite3
+import SQLiteSyntax
 
 /// An error reported by SQLite.
 public struct SQLiteError: Error, CustomStringConvertible {
@@ -57,6 +58,22 @@ internal final class Connection: SQLExecutor {
     deinit {
         sqlite3_close_v2(handle)
     }
+    
+    var tables: Array<CreateTableStatement> {
+        get throws(SQLiteError) {
+            let strs = try strings("SELECT sql FROM sqlite_schema WHERE type = 'table'")
+            var statements = Array<CreateTableStatement>()
+            for str in strs {
+                do {
+                    let stmt = try CreateTableStatement(parsing: str)
+                    statements.append(stmt)
+                } catch {
+                    print("ERROR", error)
+                }
+            }
+            return statements
+        }
+    }
 
     /// Executes one or more SQL statements that produce no results.
     func execute(_ sql: String) throws(SQLiteError) {
@@ -70,7 +87,7 @@ internal final class Connection: SQLExecutor {
     }
 
     /// Runs `body` inside a transaction, committing if it succeeds and rolling back if it throws.
-    func transaction<T>(_ body: (SQLExecutor) throws(SQLiteError) -> T) throws(SQLiteError) -> T {
+    func transaction<T>(_ body: (SQLExecutor) throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE TRANSACTION")
         do {
             let result = try body(self)
@@ -83,4 +100,19 @@ internal final class Connection: SQLExecutor {
     }
 
     private var lastErrorMessage: String { String(cString: sqlite3_errmsg(handle)) }
+    
+    /// The first column of each row `sql` produces, as text.
+    private func strings(_ sql: String) throws(SQLiteError) -> Array<String> {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteError(code: sqlite3_errcode(handle), message: String(cString: sqlite3_errmsg(handle)))
+        }
+        defer { sqlite3_finalize(statement) }
+        
+        var results = Array<String>()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            results.append(String(cString: sqlite3_column_text(statement, 0)))
+        }
+        return results
+    }
 }

@@ -65,6 +65,33 @@ internal struct EachFieldOptions: OptionSet {
     }
 }
 
+// the original is technically an enum, but they're bitwise compatible
+internal struct MetadataKind: RawRepresentable {
+    // With "flags":
+    // runtimePrivate = 0x100
+    // nonHeap = 0x200
+    // nonType = 0x400
+    
+    static let `class` = Self(rawValue: 0)
+    static let `struct` = Self(rawValue: 0x200)                     // 0 | nonHeap
+    static let `enum` = Self(rawValue: 0x201)                       // 1 | nonHeap
+    static let optional = Self(rawValue: 0x202)                     // 2 | nonHeap
+    static let foreignClass = Self(rawValue: 0x203)                 // 3 | nonHeap
+    static let opaque = Self(rawValue: 0x300)                       // 0 | runtimePrivate | nonHeap
+    static let tuple = Self(rawValue: 0x301)                        // 1 | runtimePrivate | nonHeap
+    static let function = Self(rawValue: 0x302)                     // 2 | runtimePrivate | nonHeap
+    static let existential = Self(rawValue: 0x303)                  // 3 | runtimePrivate | nonHeap
+    static let metatype = Self(rawValue: 0x304)                     // 4 | runtimePrivate | nonHeap
+    static let objcClassWrapper = Self(rawValue: 0x305)             // 5 | runtimePrivate | nonHeap
+    static let existentialMetatype = Self(rawValue: 0x306)          // 6 | runtimePrivate | nonHeap
+    static let heapLocalVariable = Self(rawValue: 0x400)            // 0 | nonType
+    static let heapGenericLocalVariable = Self(rawValue: 0x500)     // 0 | nonType | runtimePrivate
+    static let errorObject = Self(rawValue: 0x501)                  // 1 | nonType | runtimePrivate
+    static let unknown = Self(rawValue: 0xffff)
+    
+    let rawValue: UInt
+}
+
 @discardableResult
 @_silgen_name("$ss24_forEachFieldWithKeyPath2of7options4bodySbxm_s01_bC7OptionsVSbSPys4Int8VG_s07PartialeF0CyxGtXEtlF")
 private func forEachFieldWithKeyPath<Root>(of type: Root.Type,
@@ -80,4 +107,4 @@ private func forEachFieldWithKeyPath<Root>(of type: Root.Type,
 @_silgen_name("$ss13_forEachField2of7options4bodySbypXp_s01_bC7OptionsVSbSPys4Int8VG_SiypXps13_MetadataKindOtXEtF")
 private func forEachField(of type: Any.Type,
                           options: inout EachFieldOptions,
-                          body: (UnsafePointer<CChar>, Int, Any.Type, UnsafeRawPointer) -> Bool) -> Bool
+                          body: (UnsafePointer<CChar>, Int, Any.Type, MetadataKind) -> Bool) -> Bool

@@ -69,7 +69,7 @@ struct StoreTests {
     @Test
     func unopenableLocationThrows() throws {
         let url = URL(filePath: "/this/directory/does/not/exist/db.sqlite")
-        #expect(throws: SQLiteError.self) {
+        #expect(throws: StoreError.self) {
             _ = try Store(schema: try Schema(SchemaNote.self), location: .file(url))
         }
     }
