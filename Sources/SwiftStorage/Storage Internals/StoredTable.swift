@@ -26,34 +26,40 @@ internal struct StoredTable: Identifiable {
     var columns: Array<Column>
     var primaryKey: Array<Name<SQLiteSyntax.Column>>
     
-    var tableName: Name<Table> {
+    var tableName: Name<Table> { Name("Q_" + (overrideTableName ?? defaultTableName)) }
+    var overrideTableName: String?
+    var defaultTableName: String {
         switch kind {
-            case .direct(let t):
-                return Name("Q_\(t.resolvedTypeDescriptor.name)")
-            case .multiValue(let t, let f):
-                return Name("Q_\(t.resolvedTypeDescriptor.name)_\(f)")
+            case .direct(let t): return t.resolvedTypeDescriptor.name
+            case .multiValue(let t, let f): return "\(t.resolvedTypeDescriptor.name)_\(f)"
         }
     }
     
-    var create: CreateTableStatement {
-        var c = CreateTableStatement(name: tableName, ifNotExists: true)
+    var create: CreateTableStatement = CreateTableStatement(name: "")
+    
+    mutating func resolveStatements(using schema: Schema) {
+        create = CreateTableStatement(name: tableName, ifNotExists: true)
         for col in columns {
             switch col {
                 case .primaryKey(let name, let type, let autoincrement):
-                    c.addPrimaryKey(name, type: type, autoincrement: autoincrement)
+                    create.addPrimaryKey(name, type: type, autoincrement: autoincrement)
                 case .direct(let name, let type, let canBeOptional):
-                    c.addColumn(name, type: type, canBeNull: canBeOptional)
+                    create.addColumn(name, type: type, canBeNull: canBeOptional)
                 case .foreignKey(let name, let target, let canBeOptional):
-                    c.addForeignKey(name, references: Name("Q_\(target.resolvedTypeDescriptor.name)"), column: "id", type: target.idStorageType, canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
+                    guard let table = schema.storedTables.first(where: { $0.kind == .direct(target) }) else { fatalError() }
+                    create.addForeignKey(name, references: table.tableName, column: "id", type: target.idStorageType, canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
             }
         }
         if primaryKey != ["id"] {
             let keyColumns = primaryKey.map { IndexedColumn(target: .columnName($0)) }
-            c.constraints.append(TableConstraint(constraint: .key(columns: .list(kind: .primaryKey, indexedColumns: List(keyColumns)))))
+            create.constraints.append(TableConstraint(constraint: .key(columns: .list(kind: .primaryKey, indexedColumns: List(keyColumns)))))
         }
-        c.options = [.strict]
-        return c
+        create.options = [.strict]
     }
+    
+}
+
+extension StoredTable {
     
     static func tables(for type: TypeDescriptor) throws(SchemaError) -> Array<StoredTable> {
         guard let fields = type.fields else { return [] }
@@ -110,8 +116,6 @@ internal struct StoredTable: Identifiable {
     }
     
     private static func relatedTable(for type: TypeDescriptor, field: TypeDescriptor.Field) throws(SchemaError) -> StoredTable {
-        let name = Name<Table>(type.resolvedTypeDescriptor.name + "_")
-        
         var columns = Array<Column>()
         var pk = Array<Name<SQLiteSyntax.Column>>()
         
@@ -171,8 +175,6 @@ internal struct StoredTable: Identifiable {
 }
 
 extension TypeDescriptor {
-    fileprivate var baseTableName: Name<SQLiteSyntax.Table> { Name("Q_\(resolvedTypeDescriptor.name)") }
-
     /// The storage type of this type's `id` column, which foreign keys referencing it must match.
     /// Non-Identifiable types get an implicit INTEGER id.
     fileprivate var idStorageType: TypeName {

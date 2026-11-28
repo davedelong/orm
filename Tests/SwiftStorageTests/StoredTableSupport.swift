@@ -10,33 +10,63 @@ import Testing
 @testable import SwiftStorage
 import SQLiteSyntax
 
-// Helpers for locating and inspecting the tables `StoredTable.tables(for:)` produces.
+// Helpers for locating and inspecting a schema's tables.
+//
+// Tables are always obtained by constructing a `Schema`, never from `StoredTable.tables(for:)`:
+// the schema also renames the tables and resolves their statements against each other.
 
-func storedTables(for type: any Any.Type) throws -> Array<StoredTable> {
-    try StoredTable.tables(for: TypeDescriptor.for(type))
-}
+extension SwiftStorage.Schema {
 
-/// The table that stores `type` itself.
-func baseTable(for type: any Any.Type, sourceLocation: SourceLocation = #_sourceLocation) throws -> StoredTable {
-    let kind = StoredTable.Kind.direct(TypeDescriptor.for(type))
-    return try #require(try storedTables(for: type).first(where: { $0.kind == kind }), sourceLocation: sourceLocation)
-}
+    /// The tables owned by `type`: its base table, followed by the tables for its multi-value fields.
+    func tables(for type: any Any.Type) -> Array<StoredTable> {
+        let owner = TypeDescriptor.for(type).resolvedTypeDescriptor
+        return storedTables.filter { $0.owner == owner }
+    }
 
-/// The tables that store `type`'s multi-value fields.
-func relatedTables(for type: any Any.Type) throws -> Array<StoredTable> {
-    try storedTables(for: type).filter {
-        if case .multiValue = $0.kind { return true }
-        return false
+    /// The table that stores `type` itself.
+    func baseTable(for type: any Any.Type, sourceLocation: SourceLocation = #_sourceLocation) throws -> StoredTable {
+        let kind = StoredTable.Kind.direct(TypeDescriptor.for(type).resolvedTypeDescriptor)
+        return try #require(storedTables.first(where: { $0.kind == kind }), "no table for \(type)", sourceLocation: sourceLocation)
+    }
+
+    /// The tables that store `type`'s multi-value fields.
+    func relatedTables(for type: any Any.Type) -> Array<StoredTable> {
+        tables(for: type).filter {
+            if case .multiValue = $0.kind { return true }
+            return false
+        }
+    }
+
+    /// The table that stores `type`'s multi-value field named `field`.
+    func relatedTable(for type: any Any.Type, field: String, sourceLocation: SourceLocation = #_sourceLocation) throws -> StoredTable {
+        let kind = StoredTable.Kind.multiValue(TypeDescriptor.for(type).resolvedTypeDescriptor, field)
+        return try #require(storedTables.first(where: { $0.kind == kind }), "no table for \(type).\(field)", sourceLocation: sourceLocation)
     }
 }
 
-/// The table that stores `type`'s multi-value field named `field`.
+// Conveniences that build a schema rooted at `type`.
+
+func baseTable(for type: any Any.Type, sourceLocation: SourceLocation = #_sourceLocation) throws -> StoredTable {
+    try SwiftStorage.Schema(type).baseTable(for: type, sourceLocation: sourceLocation)
+}
+
+func relatedTables(for type: any Any.Type) throws -> Array<StoredTable> {
+    try SwiftStorage.Schema(type).relatedTables(for: type)
+}
+
 func relatedTable(for type: any Any.Type, field: String, sourceLocation: SourceLocation = #_sourceLocation) throws -> StoredTable {
-    let kind = StoredTable.Kind.multiValue(TypeDescriptor.for(type), field)
-    return try #require(try storedTables(for: type).first(where: { $0.kind == kind }), sourceLocation: sourceLocation)
+    try SwiftStorage.Schema(type).relatedTable(for: type, field: field, sourceLocation: sourceLocation)
 }
 
 extension StoredTable {
+
+    /// The type whose values (or multi-value field) this table stores.
+    var owner: TypeDescriptor {
+        switch kind {
+            case .direct(let t): return t
+            case .multiValue(let t, _): return t
+        }
+    }
 
     var columnNames: Array<String> {
         columns.map { column in
@@ -63,6 +93,17 @@ extension StoredTable {
                 guard case .columnName(let name) = column.target else { return "<expr>" }
                 return name.value
             }
+        }
+        return nil
+    }
+}
+
+extension ColumnDefinition {
+
+    /// The name of the table this column's `REFERENCES` clause points at, if any.
+    var referencedTable: String? {
+        for constraint in constraints {
+            if case .foreignKey(let fk) = constraint.constraint { return fk.foreignTable.value }
         }
         return nil
     }

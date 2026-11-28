@@ -51,16 +51,16 @@ struct RelationshipTableTests {
     func onlyMultiValueFieldsProduceRelationshipTables() throws {
         let tables = try relatedTables(for: Book.self)
         #expect(tables.map(\.tableName.value).sorted() == [
-            "Q_SwiftStorageTests.Book_chapters",
-            "Q_SwiftStorageTests.Book_ratings",
-            "Q_SwiftStorageTests.Book_reviewers",
-            "Q_SwiftStorageTests.Book_tags",
+            "Q_Book_chapters",
+            "Q_Book_ratings",
+            "Q_Book_reviewers",
+            "Q_Book_tags",
         ])
     }
 
     @Test
     func baseTableComesFirst() throws {
-        let tables = try storedTables(for: Book.self)
+        let tables = try Schema(Book.self).tables(for: Book.self)
         #expect(tables.first?.kind == .direct(TypeDescriptor.for(Book.self)))
         #expect(tables.count == 5)
     }
@@ -114,7 +114,7 @@ struct RelationshipTableTests {
 
         #expect(owner.typeName == .integer)
         #expect(sql.contains("NOT NULL"))
-        #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Book\""))
+        #expect(sql.contains("REFERENCES Q_Book"))
         #expect(sql.contains("ON DELETE CASCADE"))
     }
 
@@ -145,7 +145,7 @@ struct RelationshipTableTests {
 
         // Author's id is a String
         #expect(value.typeName == .text)
-        #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Author\""))
+        #expect(sql.contains("REFERENCES Q_Author"))
         #expect(sql.contains("ON DELETE CASCADE"))
     }
 
@@ -156,7 +156,7 @@ struct RelationshipTableTests {
         let sql = try value.sql()
 
         #expect(value.typeName == .integer)
-        #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Chapter\""))
+        #expect(sql.contains("REFERENCES Q_Chapter"))
     }
 
     // MARK: - Single relationships (foreign key columns on the base table)
@@ -179,7 +179,7 @@ struct RelationshipTableTests {
         let sql = try author.sql()
 
         #expect(sql.contains("NOT NULL"))
-        #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Author\""))
+        #expect(sql.contains("REFERENCES Q_Author"))
         #expect(sql.contains("ON DELETE CASCADE"))
     }
 
@@ -190,7 +190,7 @@ struct RelationshipTableTests {
         let sql = try editor.sql()
 
         #expect(sql.contains("NOT NULL") == false)
-        #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Author\""))
+        #expect(sql.contains("REFERENCES Q_Author"))
         #expect(sql.contains("ON DELETE SET NULL"))
     }
 
@@ -238,11 +238,15 @@ struct RelationshipTableTests {
     }
 
     @Test
-    func schemaIncludesRelationshipTables() throws {
+    func everyReferenceNamesATableInTheSchema() throws {
         let schema = try Schema(Book.self)
-        let schemaTables = Set(schema.storedTables.map(\.kind))
-        let expected = try relatedTables(for: Book.self).map(\.kind)
-        #expect(schemaTables.isSuperset(of: expected))
+        let names = Set(schema.storedTables.map(\.tableName.value))
+        for table in schema.storedTables {
+            for column in table.create.columns {
+                guard let target = column.referencedTable else { continue }
+                #expect(names.contains(target), "\(table.tableName.value).\(column.name.value) references \(target)")
+            }
+        }
     }
 
 }

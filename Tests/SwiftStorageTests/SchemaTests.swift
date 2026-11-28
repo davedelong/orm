@@ -178,10 +178,10 @@ struct SchemaTests {
         let schema = try Schema(Book.self)
         let names = Set(schema.storedTables.map(\.tableName.value))
         #expect(names.isSuperset(of: [
-            "Q_SwiftStorageTests.Book",
-            "Q_SwiftStorageTests.Author",       // via a single relationship
-            "Q_SwiftStorageTests.Chapter",      // only via `chapters: Array<Chapter>`
-            "Q_SwiftStorageTests.Book_tags",
+            "Q_Book",
+            "Q_Author",       // via a single relationship
+            "Q_Chapter",      // only via `chapters: Array<Chapter>`
+            "Q_Book_tags",
         ]))
     }
     
@@ -213,20 +213,15 @@ struct SchemaTests {
     
     @Test
     func typeWithoutCollectionsProducesOnlyABaseTable() throws {
-        let tables = try storedTables(for: SchemaPerson.self)
+        let tables = try Schema(SchemaPerson.self).storedTables
         #expect(tables.map(\.kind) == [.direct(TypeDescriptor.for(SchemaPerson.self))])
-    }
-    
-    @Test
-    func nonCompositeTypeProducesNoTables() throws {
-        #expect(try storedTables(for: String.self).isEmpty)
     }
     
     @Test
     func identifiableTypeTable() throws {
         let table = try baseTable(for: SchemaPerson.self)
         
-        #expect(table.tableName.value == "Q_SwiftStorageTests.SchemaPerson")
+        #expect(table.tableName.value == "Q_SchemaPerson")
         #expect(table.columns == [
             .primaryKey(name: "id", type: .integer, autoincrement: false),
             .direct(name: "name", type: .text, canBeOptional: false),
@@ -263,7 +258,7 @@ struct SchemaTests {
         let sql = try table.create.sql()
         
         #expect(sql.hasPrefix("CREATE TABLE IF NOT EXISTS"))
-        #expect(sql.contains("Q_SwiftStorageTests.SchemaPerson"))
+        #expect(sql.contains("Q_SchemaPerson"))
         #expect(sql.contains("PRIMARY KEY"))
         #expect(sql.contains("NOT NULL"))
         #expect(sql.hasSuffix("STRICT"))

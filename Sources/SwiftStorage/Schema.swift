@@ -75,7 +75,7 @@ public struct Schema {
     
     internal var types: Array<TypeDescriptor>
     
-    internal let storedTables: Array<StoredTable>
+    internal var storedTables: Array<StoredTable>
     
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
         var unprocessed = [TypeDescriptor.for(first)] + others.map { TypeDescriptor.for($0) }
@@ -106,7 +106,21 @@ public struct Schema {
         for type in types {
             tables.append(contentsOf: try StoredTable.tables(for: type))
         }
+        
+        let tableNames = tables.map(\.defaultTableName)
+        if let prefix = tableNames.longestCommonPrefix(), let lastPeriod = prefix.lastIndex(of: ".") {
+            let charsToDrop = prefix.distance(from: prefix.startIndex, to: lastPeriod) + 1
+            for i in tables.indices {
+                let newName = String(tables[i].defaultTableName.dropFirst(charsToDrop))
+                tables[i].overrideTableName = newName
+            }
+        }
+        
         self.storedTables = tables
+        
+        for i in storedTables.indices {
+            storedTables[i].resolveStatements(using: self)
+        }        
     }
     
     public var coreTypes: Array<any Any.Type> { types.map(\.rawType) }
