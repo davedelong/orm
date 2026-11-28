@@ -57,70 +57,14 @@ struct SchemaTests {
         #expect(throws: SchemaError.unsupportedType(C.self), performing: { try Schema(C.self) })
     }
     
-    @Test func emptyType() {
-        struct S { }
-        #expect(throws: SchemaError.emptyType(S.self), performing: { try Schema(S.self) })
-    }
-    
-    @Test func invalidIDType() {
-        struct S: Identifiable {
-            let id: ID
-        }
-        struct ID: Hashable { }
-        #expect(throws: SchemaError.invalidIdentifierType(S.self), performing: { try Schema(S.self) })
-    }
-    
-    @Test func optionalIDType() {
-        struct S: Identifiable {
-            let id: String?
-        }
-        #expect(throws: SchemaError.identifierCannotBeOptional(S.self), performing: { try Schema(S.self) })
-    }
-    
-    @Test func nestedOptional() {
+    @Test func constructionDoesNotValidateFields() throws {
+        // field-level validation happens when creating a Store (see StoreTests),
+        // so an otherwise-invalid type still produces a Schema
         struct S {
             let name: String??
         }
-        #expect(throws: SchemaError.invalidNestedOptional(S.self, "name"), performing: { try Schema(S.self) })
+        let s = try Schema(S.self)
+        #expect(s.coreTypes.count == 1)
     }
-    
-    @Test func optionalSet() {
-        struct S {
-            var names: Set<String>?
-        }
-        #expect(throws: SchemaError.multiValueFieldsCannotBeOptional(S.self, "names"), performing: { try Schema(S.self) })
-    }
-    
-    @Test func nestedSet() {
-        struct S {
-            var names: Set<Set<String>>
-        }
-        #expect(throws: SchemaError.multiValueFieldsCannotBeNested(S.self, "names"), performing: { try Schema(S.self) })
-    }
-    
-    @Test func nestedOptionalsSet() {
-        struct S {
-            var names: Set<String?>
-        }
-        #expect(throws: SchemaError.multiValueFieldsCannotNestOptionals(S.self, "names"), performing: { try Schema(S.self) })
-    }
-    
-    @Test func optionalKeys() {
-        struct S {
-            var names: Dictionary<String?, String>
-        }
-        #expect(throws: SchemaError.dictionaryKeyCannotBeOptional(S.self, "names"), performing: { try Schema(S.self) })
-    }
-    
-    @Test func primitiveValues() {
-        struct S {
-            var names: Dictionary<A, String>
-        }
-        struct A: Hashable {
-            let a: String
-        }
-        #expect(throws: SchemaError.dictionaryKeyMustBePrimitive(S.self, "names"), performing: { try Schema(S.self) })
-    }
-    
     
 }

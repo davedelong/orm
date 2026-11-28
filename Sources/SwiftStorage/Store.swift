@@ -10,18 +10,18 @@ import SQLiteSyntax
 public actor Store {
     
     public let schema: Schema
-    private let tables: Array<Table>
+    private let tables: Array<StoredTable>
     
     public init(schema: Schema) throws(SchemaError) {
         self.schema = schema
         
-        var tables = Array<Table>()
+        var tables = Array<StoredTable>()
         for type in schema.types {
-            tables.append(try Table.table(for: type))
+            tables.append(try StoredTable.table(for: type))
         }
-        var related = Array<Table>()
+        var related = Array<StoredTable>()
         for type in schema.types {
-            related.append(contentsOf: try Table.relationshipTables(for: type))
+            related.append(contentsOf: try StoredTable.relationshipTables(for: type))
         }
         self.tables = tables + related
         
@@ -30,28 +30,28 @@ public actor Store {
     
 }
 
-internal struct Table {
+internal struct StoredTable {
     
-    static func table(for type: TypeDescriptor) throws(SchemaError) -> Table {
-        try Table(type: type)
+    static func table(for type: TypeDescriptor) throws(SchemaError) -> StoredTable {
+        try StoredTable(type: type)
     }
     
-    static func relationshipTables(for type: TypeDescriptor) throws(SchemaError) -> Array<Table> {
+    static func relationshipTables(for type: TypeDescriptor) throws(SchemaError) -> Array<StoredTable> {
         guard let fields = type.fields else { return [] }
-        var tables = Array<Table>()
+        var tables = Array<StoredTable>()
         
         for field in fields {
             switch field.type.kind {
                 case .primitive:
                     continue
                 case .set:
-                    let t = try Table(owner: type, field: field)
+                    let t = try StoredTable(owner: type, field: field)
                     tables.append(t)
                 case .array:
-                    let t = try Table(owner: type, field: field)
+                    let t = try StoredTable(owner: type, field: field)
                     tables.append(t)
                 case .dictionary:
-                    let t = try Table(owner: type, field: field)
+                    let t = try StoredTable(owner: type, field: field)
                     tables.append(t)
                 case .composite:
                     // a to-one relationship
