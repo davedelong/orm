@@ -44,20 +44,22 @@ internal struct StoredTable: Identifiable {
                 case .direct(let name, let type, let canBeOptional):
                     c.addColumn(name, type: type, canBeNull: canBeOptional)
                 case .foreignKey(let name, let target, let canBeOptional):
-                    c.addForeignKey(name, references: Name("Q_\(target.resolvedTypeDescriptor.name)"), column: "id", canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
+                    c.addForeignKey(name, references: Name("Q_\(target.resolvedTypeDescriptor.name)"), column: "id", type: target.idStorageType, canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
             }
         }
         if primaryKey != ["id"] {
             let keyColumns = primaryKey.map { IndexedColumn(target: .columnName($0)) }
             c.constraints.append(TableConstraint(constraint: .key(columns: .list(kind: .primaryKey, indexedColumns: List(keyColumns)))))
-            c.options = [.strict]
         }
+        c.options = [.strict]
         return c
     }
     
     static func tables(for type: TypeDescriptor) throws(SchemaError) -> Array<StoredTable> {
         guard let fields = type.fields else { return [] }
-        
+        // nothing to store
+        if fields.isEmpty { throw .emptyType(type.rawType) }
+
         let base = try baseTable(for: type)
         var tables = [base]
         
@@ -71,7 +73,6 @@ internal struct StoredTable: Identifiable {
     }
     
     private static func baseTable(for type: TypeDescriptor) throws(SchemaError) -> StoredTable {
-        let name = Name<Table>(type.resolvedTypeDescriptor.name)
         var columns = Array<Column>()
         
         if type.isIdentifiable == false {
@@ -99,7 +100,12 @@ internal struct StoredTable: Identifiable {
                 columns.append(.foreignKey(name: Name(field.name), target: field.type.resolvedTypeDescriptor, canBeOptional: field.type.isOptional))
             }
         }
-        
+
+        // move the "id" column to be first, regardless of where it's declared
+        if let i = columns.firstIndex(where: { if case .primaryKey = $0 { return true } else { return false } }), i > 0 {
+            columns.insert(columns.remove(at: i), at: 0)
+        }
+
         return StoredTable(kind: .direct(type), columns: columns, primaryKey: ["id"])
     }
     
@@ -166,4 +172,10 @@ internal struct StoredTable: Identifiable {
 
 extension TypeDescriptor {
     fileprivate var baseTableName: Name<SQLiteSyntax.Table> { Name("Q_\(resolvedTypeDescriptor.name)") }
+
+    /// The storage type of this type's `id` column, which foreign keys referencing it must match.
+    /// Non-Identifiable types get an implicit INTEGER id.
+    fileprivate var idStorageType: TypeName {
+        resolvedTypeDescriptor.idField?.type.primitiveSingleValueType?.storageType ?? .integer
+    }
 }

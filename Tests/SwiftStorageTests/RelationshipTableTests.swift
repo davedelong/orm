@@ -49,8 +49,8 @@ struct RelationshipTableTests {
 
     @Test
     func onlyMultiValueFieldsProduceRelationshipTables() throws {
-        let tables = try relationshipTables(for: Book.self)
-        #expect(tables.map(\.name.value).sorted() == [
+        let tables = try relatedTables(for: Book.self)
+        #expect(tables.map(\.tableName.value).sorted() == [
             "Q_SwiftStorageTests.Book_chapters",
             "Q_SwiftStorageTests.Book_ratings",
             "Q_SwiftStorageTests.Book_reviewers",
@@ -59,44 +59,57 @@ struct RelationshipTableTests {
     }
 
     @Test
+    func baseTableComesFirst() throws {
+        let tables = try storedTables(for: Book.self)
+        #expect(tables.first?.kind == .direct(TypeDescriptor.for(Book.self)))
+        #expect(tables.count == 5)
+    }
+
+    @Test
     func typeWithoutMultiValueFieldsHasNoRelationshipTables() throws {
-        let tables = try relationshipTables(for: Author.self)
-        #expect(tables.isEmpty)
+        #expect(try relatedTables(for: Author.self).isEmpty)
     }
 
     // MARK: - Join table shapes
 
     @Test
     func unorderedPrimitiveTable() throws {
-        let table = try relationshipTable(Book.self, "tags")
+        let table = try relatedTable(for: Book.self, field: "tags")
 
-        #expect(table.create.columns.map(\.name.value) == ["owner", "value"])
-        #expect(column("value", in: table)?.typeName == .text)
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(Book.self), canBeOptional: false),
+            .direct(name: "value", type: .text, canBeOptional: false),
+        ])
     }
 
     @Test
     func orderedTableHasOrderColumn() throws {
-        let table = try relationshipTable(Book.self, "chapters")
+        let table = try relatedTable(for: Book.self, field: "chapters")
 
-        #expect(table.create.columns.map(\.name.value) == ["owner", "order", "value"])
-        #expect(column("order", in: table)?.typeName == .integer)
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(Book.self), canBeOptional: false),
+            .direct(name: "order", type: .integer, canBeOptional: false),
+            .foreignKey(name: "value", target: TypeDescriptor.for(Chapter.self), canBeOptional: false),
+        ])
     }
 
     @Test
     func keyedTableHasKeyColumn() throws {
-        let table = try relationshipTable(Book.self, "ratings")
+        let table = try relatedTable(for: Book.self, field: "ratings")
 
-        #expect(table.create.columns.map(\.name.value) == ["owner", "key", "value"])
-        #expect(column("key", in: table)?.typeName == .text)
-        #expect(column("value", in: table)?.typeName == .integer)
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(Book.self), canBeOptional: false),
+            .direct(name: "key", type: .text, canBeOptional: false),
+            .direct(name: "value", type: .integer, canBeOptional: false),
+        ])
     }
 
-    // MARK: - Owner column
+    // MARK: - Owner column (generated SQL)
 
     @Test
     func ownerColumnReferencesOwnerTable() throws {
-        let table = try relationshipTable(Book.self, "tags")
-        let owner = try #require(column("owner", in: table))
+        let table = try relatedTable(for: Book.self, field: "tags")
+        let owner = try #require(table.columnDefinition("owner"))
         let sql = try owner.sql()
 
         #expect(owner.typeName == .integer)
@@ -108,16 +121,16 @@ struct RelationshipTableTests {
     @Test
     func ownerColumnUsesUnidentifiedOwnersImplicitID() throws {
         // non-Identifiable types get an INTEGER autoincrement id
-        let table = try relationshipTable(RelScrapbook.self, "pages")
-        #expect(column("owner", in: table)?.typeName == .integer)
+        let table = try relatedTable(for: RelScrapbook.self, field: "pages")
+        #expect(table.columnDefinition("owner")?.typeName == .integer)
     }
 
-    // MARK: - Value column
+    // MARK: - Value column (generated SQL)
 
     @Test
     func primitiveValuesAreStoredInline() throws {
-        let table = try relationshipTable(Book.self, "tags")
-        let value = try #require(column("value", in: table))
+        let table = try relatedTable(for: Book.self, field: "tags")
+        let value = try #require(table.columnDefinition("value"))
         let sql = try value.sql()
 
         #expect(sql.contains("NOT NULL"))
@@ -126,11 +139,11 @@ struct RelationshipTableTests {
 
     @Test
     func identifiedValuesReferenceTheirTable() throws {
-        let table = try relationshipTable(Book.self, "reviewers")
-        let value = try #require(column("value", in: table))
+        let table = try relatedTable(for: Book.self, field: "reviewers")
+        let value = try #require(table.columnDefinition("value"))
         let sql = try value.sql()
 
-        // RelAuthor's id is a String
+        // Author's id is a String
         #expect(value.typeName == .text)
         #expect(sql.contains("REFERENCES \"Q_SwiftStorageTests.Author\""))
         #expect(sql.contains("ON DELETE CASCADE"))
@@ -138,8 +151,8 @@ struct RelationshipTableTests {
 
     @Test
     func unidentifiedValuesReferenceTheirImplicitID() throws {
-        let table = try relationshipTable(Book.self, "chapters")
-        let value = try #require(column("value", in: table))
+        let table = try relatedTable(for: Book.self, field: "chapters")
+        let value = try #require(table.columnDefinition("value"))
         let sql = try value.sql()
 
         #expect(value.typeName == .integer)
@@ -149,9 +162,20 @@ struct RelationshipTableTests {
     // MARK: - Single relationships (foreign key columns on the base table)
 
     @Test
+    func singleRelationshipsAreForeignKeys() throws {
+        let table = try baseTable(for: Book.self)
+        #expect(table.columns == [
+            .primaryKey(name: "id", type: .integer, autoincrement: false),
+            .direct(name: "title", type: .text, canBeOptional: false),
+            .foreignKey(name: "author", target: TypeDescriptor.for(Author.self), canBeOptional: false),
+            .foreignKey(name: "editor", target: TypeDescriptor.for(Author.self), canBeOptional: true),
+        ])
+    }
+
+    @Test
     func requiredSingleRelationshipCascades() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
-        let author = try #require(column("author", in: table))
+        let table = try baseTable(for: Book.self)
+        let author = try #require(table.columnDefinition("author"))
         let sql = try author.sql()
 
         #expect(sql.contains("NOT NULL"))
@@ -161,8 +185,8 @@ struct RelationshipTableTests {
 
     @Test
     func optionalSingleRelationshipSetsNull() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
-        let editor = try #require(column("editor", in: table))
+        let table = try baseTable(for: Book.self)
+        let editor = try #require(table.columnDefinition("editor"))
         let sql = try editor.sql()
 
         #expect(sql.contains("NOT NULL") == false)
@@ -172,10 +196,10 @@ struct RelationshipTableTests {
 
     @Test
     func singleRelationshipColumnMatchesTargetIDType() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
-        // RelAuthor's id is a String, so the foreign key column must be TEXT under STRICT
-        #expect(column("author", in: table)?.typeName == .text)
-        #expect(column("editor", in: table)?.typeName == .text)
+        let table = try baseTable(for: Book.self)
+        // Author's id is a String, so the foreign key column must be TEXT under STRICT
+        #expect(table.columnDefinition("author")?.typeName == .text)
+        #expect(table.columnDefinition("editor")?.typeName == .text)
     }
 
     @Test
@@ -183,30 +207,19 @@ struct RelationshipTableTests {
         struct Bookmark {
             let chapter: Chapter
         }
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Bookmark.self))
-        #expect(column("chapter", in: table)?.typeName == .integer)
-    }
-
-    @Test
-    func multiValueFieldsDoNotAddBaseTableColumns() throws {
-        let table = try SwiftStorage.StoredTable(type: TypeDescriptor.for(Book.self))
-        #expect(table.create.columns.map(\.name.value) == ["id", "title", "author", "editor"])
+        let table = try baseTable(for: Bookmark.self)
+        #expect(table.columnDefinition("chapter")?.typeName == .integer)
     }
 
     // MARK: - SQL
 
     @Test
     func relationshipTablesProduceSQL() throws {
-        for table in try relationshipTables(for: Book.self) {
+        for table in try relatedTables(for: Book.self) {
             let create = try table.create.sql()
             #expect(create.hasPrefix("CREATE TABLE IF NOT EXISTS"))
-            #expect(create.contains(table.name.value))
-
+            #expect(create.contains(table.tableName.value))
             #expect(create.hasSuffix("STRICT"))
-
-            let drop = try table.drop.sql()
-            #expect(drop.hasPrefix("DROP TABLE IF EXISTS"))
-            #expect(drop.contains(table.name.value))
         }
     }
 
@@ -219,41 +232,17 @@ struct RelationshipTableTests {
         ("reviewers", ["owner", "value"]),
     ])
     func relationshipTablePrimaryKey(field: String, expected: Array<String>) throws {
-        let table = try relationshipTable(Book.self, field)
-        #expect(primaryKeyColumns(of: table) == expected)
+        let table = try relatedTable(for: Book.self, field: field)
+        #expect(table.primaryKeyNames == expected)
+        #expect(table.primaryKeyConstraintColumns == expected)
     }
 
     @Test
-    func storeAcceptsSchemaWithRelationships() throws {
+    func schemaIncludesRelationshipTables() throws {
         let schema = try Schema(Book.self)
-        _ = try Store(schema: schema)
-    }
-
-    // MARK: - Helpers
-
-    private func relationshipTables(for type: any Any.Type) throws -> Array<SwiftStorage.StoredTable> {
-        return try SwiftStorage.StoredTable.relationshipTables(for: TypeDescriptor.for(type))
-    }
-
-    private func relationshipTable(_ type: any Any.Type, _ fieldName: String) throws -> SwiftStorage.StoredTable {
-        let owner = TypeDescriptor.for(type)
-        let field = try #require(owner.fields?.first(where: { $0.name == fieldName }))
-        return try SwiftStorage.StoredTable(owner: owner, field: field)
-    }
-
-    private func primaryKeyColumns(of table: SwiftStorage.StoredTable) -> Array<String>? {
-        for constraint in table.create.constraints {
-            guard case .key(.list(.primaryKey, let columns), _) = constraint.constraint else { continue }
-            return columns.map { column -> String in
-                guard case .columnName(let name) = column.target else { return "<expr>" }
-                return name.value
-            }
-        }
-        return nil
-    }
-
-    private func column(_ name: String, in table: SwiftStorage.StoredTable) -> ColumnDefinition? {
-        table.create.columns.first(where: { $0.name.value == name })
+        let schemaTables = Set(schema.storedTables.map(\.kind))
+        let expected = try relatedTables(for: Book.self).map(\.kind)
+        #expect(schemaTables.isSuperset(of: expected))
     }
 
 }

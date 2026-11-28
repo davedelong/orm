@@ -14,12 +14,7 @@ public actor Store {
     
     public init(schema: Schema) throws(SchemaError) {
         self.schema = schema
-        
-        var tables = Array<StoredTable>()
-        for type in schema.types {
-            tables.append(contentsOf: try StoredTable.tables(for: type))
-        }
-        self.tables = tables
+        self.tables = schema.storedTables
         
         tables.forEach { print(try! $0.create.sql()) }
     }

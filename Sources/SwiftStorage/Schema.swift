@@ -75,6 +75,8 @@ public struct Schema {
     
     internal var types: Array<TypeDescriptor>
     
+    internal let storedTables: Array<StoredTable>
+    
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
         var unprocessed = [TypeDescriptor.for(first)] + others.map { TypeDescriptor.for($0) }
         var seen = Set<TypeDescriptor.ID>()
@@ -94,6 +96,12 @@ public struct Schema {
         if types.isEmpty {
             throw .emptySchema
         }
+        
+        var tables = Array<StoredTable>()
+        for type in types {
+            tables.append(contentsOf: try StoredTable.tables(for: type))
+        }
+        self.storedTables = tables
     }
     
     public var coreTypes: Array<any Any.Type> { types.map(\.rawType) }

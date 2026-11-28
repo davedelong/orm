@@ -16,11 +16,16 @@ internal struct TypeDescriptor: Identifiable, Equatable, Hashable, Sendable {
     private static let types = Mutex<Dictionary<TypeDescriptor.ID, TypeDescriptor>>([:])
     
     static func `for`(_ type: any Any.Type) -> Self {
+        let id = ObjectIdentifier(type)
+        if let e = types.withLock({ $0[id] }) { return e }
+
+        // Build the descriptor *outside* the lock: constructing a descriptor recursively
+        // calls `for(_:)` for its fields and element types, and Mutex is not reentrant.
+        let d = TypeDescriptor(type: type)
         return types.withLock { known in
-            let id = ObjectIdentifier(type)
+            // another thread may have raced us; keep whichever was stored first
             if let e = known[id] { return e }
-            let d = TypeDescriptor(type: type)
-            known[d.id] = d
+            known[id] = d
             return d
         }
     }
