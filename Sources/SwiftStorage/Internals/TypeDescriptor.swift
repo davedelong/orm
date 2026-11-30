@@ -19,8 +19,8 @@ internal struct TypeDescriptor: Identifiable, Equatable, Hashable, Sendable {
         let id = ObjectIdentifier(type)
         if let e = types.withLock({ $0[id] }) { return e }
 
-        // Build the descriptor *outside* the lock: constructing a descriptor recursively
-        // calls `for(_:)` for its fields and element types, and Mutex is not reentrant.
+        // Build the descriptor *outside* the lock: reflecting over the type is the slow part,
+        // and Mutex is not reentrant should construction ever need another descriptor.
         let d = TypeDescriptor(type: type)
         return types.withLock { known in
             // another thread may have raced us; keep whichever was stored first
@@ -54,19 +54,40 @@ internal struct TypeDescriptor: Identifiable, Equatable, Hashable, Sendable {
     struct Field: Equatable, Hashable, Sendable {
         let name: String
         let keyPath: AnyKeyPath
-        let type: TypeDescriptor
+        // looked up on demand, so a type can have a field of its own type (via a collection) without recursing forever
+        var type: TypeDescriptor { TypeDescriptor.for(keyPath.erasedValueType) }
         
         init(name: String, keyPath: AnyKeyPath) {
             self.name = name
             self.keyPath = keyPath
-            self.type = TypeDescriptor.for(keyPath.erasedValueType)
         }
+    }
+    
+    /// `Kind`, but naming child types instead of holding their descriptors: a descriptor can't contain itself.
+    private enum Shape: Sendable {
+        case singleValue
+        case set(any Any.Type)
+        case array(any Any.Type)
+        case dictionary(any Any.Type, any Any.Type)
+        case composite(Array<Field>)
+        case unknown
     }
     
     let id: ObjectIdentifier
     let name: String
     let rawType: any Any.Type
-    let kind: Kind
+    private let shape: Shape
+    
+    var kind: Kind {
+        switch shape {
+            case .singleValue: return .singleValue
+            case .set(let e): return .set(.for(e))
+            case .array(let e): return .array(.for(e))
+            case .dictionary(let k, let v): return .dictionary(.for(k), .for(v))
+            case .composite(let f): return .composite(f)
+            case .unknown: return .unknown
+        }
+    }
     
     var transitiveTypes: Array<TypeDescriptor> {
         switch kind {
@@ -134,27 +155,23 @@ internal struct TypeDescriptor: Identifiable, Equatable, Hashable, Sendable {
         if let p = underlyingPrimitiveType(o) {
             // this normally points to String, Int, etc
             // but will unwrap RawRepresentables to their most primitive RawValue type
-            self.kind = .singleValue
+            self.shape = .singleValue
             self.resolvedType = p
         } else if let s = o as? any SetType.Type {
-            let elementType = TypeDescriptor.for(s.elementType)
-            self.kind = .set(elementType)
+            self.shape = .set(s.elementType)
             self.resolvedType = s
         } else if let a = o as? any ArrayType.Type {
-            let elementType = TypeDescriptor.for(a.elementType)
-            self.kind = .array(elementType)
+            self.shape = .array(a.elementType)
             self.resolvedType = a
         } else if let d = o as? any DictionaryType.Type {
-            let keyType = TypeDescriptor.for(d.keyType)
-            let valueType = TypeDescriptor.for(d.valueType)
-            self.kind = .dictionary(keyType, valueType)
+            self.shape = .dictionary(d.keyType, d.valueType)
             self.resolvedType = d
         } else if let namesAndKeyPaths = SwiftStorage.fields(of: o) {
             let fields = namesAndKeyPaths.map { Field(name: $0, keyPath: $1) }
-            self.kind = .composite(fields)
+            self.shape = .composite(fields)
             self.resolvedType = o
         } else {
-            self.kind = .unknown
+            self.shape = .unknown
             self.resolvedType = o
         }
     }

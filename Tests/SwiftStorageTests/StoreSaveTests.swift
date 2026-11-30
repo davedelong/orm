@@ -61,6 +61,17 @@ struct SaveTrip {
     let to: SavePlace?
 }
 
+struct SaveFolder {
+    let name: String
+    let children: Array<SaveFolder>
+}
+
+struct SaveNode: Identifiable {
+    let id: Int
+    let children: Array<SaveNode>
+    let links: Dictionary<String, SaveNode>
+}
+
 struct SaveShelf: Identifiable {
     let id: Int
     let labels: Set<String>
@@ -461,5 +472,56 @@ struct StoreSaveTests {
             [.integer(1), .text("ada"), .null],
             [.integer(2), .text("ada"), .text("ada")],
         ])
+    }
+
+    // MARK: - Recursive types
+
+    @Test
+    func recursiveTypesHaveTablesReferencingThemselves() throws {
+        let table = try relatedTable(for: SaveFolder.self, field: "children")
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(SaveFolder.self), canBeOptional: false),
+            .direct(name: "order", type: .integer, canBeOptional: false),
+            .foreignKey(name: "value", target: TypeDescriptor.for(SaveFolder.self), canBeOptional: false),
+        ])
+    }
+
+    @Test
+    func savesNestedValuesOfTheSameType() async throws {
+        let tree = SaveFolder(name: "root", children: [
+            SaveFolder(name: "a", children: [SaveFolder(name: "a1", children: [])]),
+            SaveFolder(name: "b", children: []),
+        ])
+        let store = try Store(schema: try Schema(SaveFolder.self))
+        try await store.save(tree)
+
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveFolder") == [[.integer(4)]])
+        #expect(try await store.rows("""
+            SELECT parent.name, c."order", child.name
+            FROM Q_SaveFolder_children c
+            JOIN Q_SaveFolder parent ON parent.id = c.owner
+            JOIN Q_SaveFolder child ON child.id = c.value
+            ORDER BY parent.name, c."order"
+            """) == [
+            [.text("a"), .integer(0), .text("a1")],
+            [.text("root"), .integer(0), .text("a")],
+            [.text("root"), .integer(1), .text("b")],
+        ])
+    }
+
+    @Test
+    func identifiableRecursiveValuesAreWrittenOnce() async throws {
+        // the same leaf reached through two paths gets one row
+        let leaf = SaveNode(id: 3, children: [], links: [:])
+        let root = SaveNode(id: 1, children: [leaf], links: ["mid": SaveNode(id: 2, children: [leaf], links: [:])])
+        let store = try Store(schema: try Schema(SaveNode.self))
+        try await store.save(root)
+
+        #expect(try await store.rows("SELECT id FROM Q_SaveNode ORDER BY id") == [[.integer(1)], [.integer(2)], [.integer(3)]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveNode_children ORDER BY owner") == [
+            [.integer(1), .integer(3)],
+            [.integer(2), .integer(3)],
+        ])
+        #expect(try await store.rows("SELECT owner, key, value FROM Q_SaveNode_links") == [[.integer(1), .text("mid"), .integer(2)]])
     }
 }
