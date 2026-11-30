@@ -61,6 +61,11 @@ struct SaveTrip {
     let to: SavePlace?
 }
 
+struct SaveShelf: Identifiable {
+    let id: Int
+    let labels: Set<String>
+}
+
 struct StoreSaveTests {
 
     // MARK: - Generated statements
@@ -77,6 +82,30 @@ struct StoreSaveTests {
     func identifiableInsertIncludesItsID() throws {
         let table = try baseTable(for: SavePerson.self)
         #expect(table.insertColumns.map(\.name.value) == ["id", "name", "nickname"])
+    }
+
+    @Test
+    func identifiableInsertUpsertsOnItsID() throws {
+        let table = try baseTable(for: SavePerson.self)
+        #expect(try table.insert.sql() == "INSERT INTO Q_SavePerson ( id , name , nickname ) VALUES ( ? , ? , ? ) ON CONFLICT ( id ) DO UPDATE SET name = excluded.name , nickname = excluded.nickname RETURNING id")
+    }
+
+    @Test
+    func identifiableWithOnlyAnIDStillReturnsItOnConflict() throws {
+        let table = try baseTable(for: SaveShelf.self)
+        #expect(try table.insert.sql() == "INSERT INTO Q_SaveShelf ( id ) VALUES ( ? ) ON CONFLICT ( id ) DO UPDATE SET id = excluded.id RETURNING id")
+    }
+
+    @Test
+    func nonIdentifiableInsertDoesNotUpsert() throws {
+        #expect(try baseTable(for: SaveNote.self).insert.sql().contains("ON CONFLICT") == false)
+    }
+
+    @Test
+    func multiValueTablesDeleteByOwner() throws {
+        let table = try relatedTable(for: Book.self, field: "tags")
+        #expect(try table.deleteOwned?.sql() == "DELETE FROM Q_Book_tags WHERE owner == ?")
+        #expect(try baseTable(for: Book.self).deleteOwned == nil)
     }
 
     @Test
@@ -224,19 +253,85 @@ struct StoreSaveTests {
     }
 
     @Test
-    func duplicateIDThrowsAndRollsBackTheWholeSave() async throws {
+    func failureRollsBackTheWholeSave() async throws {
         let store = try Store(schema: try Schema(SavePerson.self, SaveNote.self))
-        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil))
+        try await store.rows("CREATE TEMP TRIGGER boom BEFORE INSERT ON Q_SaveNote WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END")
 
         await #expect {
-            try await store.save(SaveNote(text: "rolled back", pinned: false, rating: nil),
-                                 SavePerson(id: "ada", name: "Ada again", nickname: nil))
+            try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil),
+                                 SaveNote(text: "boom", pinned: false, rating: nil))
         } throws: { error in
             guard case .sqlite(let sqlite) = error as? StoreError else { return false }
-            return sqlite.code & 0xFF == 19 // SQLITE_CONSTRAINT
+            return sqlite.message == "boom"
         }
-        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveNote") == [[.integer(0)]])
-        #expect(try await store.rows("SELECT name FROM Q_SavePerson") == [[.text("Ada")]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePerson") == [[.integer(0)]])
+    }
+
+    // MARK: - Re-saving an existing id
+
+    @Test
+    func savingAnExistingIDUpdatesItsRow() async throws {
+        let store = try Store(schema: try Schema(SavePerson.self))
+        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil))
+        try await store.save(SavePerson(id: "ada", name: "Ada Lovelace", nickname: "Countess"))
+
+        #expect(try await store.rows("SELECT id, name, nickname FROM Q_SavePerson") == [
+            [.text("ada"), .text("Ada Lovelace"), .text("Countess")],
+        ])
+    }
+
+    @Test
+    func updatingCanClearAnOptionalField() async throws {
+        let store = try Store(schema: try Schema(SavePerson.self))
+        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: "A"))
+        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil))
+
+        #expect(try await store.rows("SELECT nickname FROM Q_SavePerson") == [[.null]])
+    }
+
+    @Test
+    func updatingAReferencedValueKeepsWhatReferencesIt() async throws {
+        // REPLACE would delete the author row, and the delete would cascade to the book
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Book(id: 1, title: "Engines", author: Author(id: "ada", name: "Ada"), editor: nil,
+                                  tags: [], chapters: [], ratings: [:], reviewers: []))
+        try await store.save(Author(id: "ada", name: "Ada Lovelace"))
+
+        #expect(try await store.rows("SELECT id, author FROM Q_Book") == [[.integer(1), .text("ada")]])
+        #expect(try await store.rows("SELECT name FROM Q_Author") == [[.text("Ada Lovelace")]])
+    }
+
+    @Test
+    func resavingReplacesCollections() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Book(id: 1, title: "Draft", author: ada, editor: nil,
+                                  tags: ["a", "b"], chapters: [Chapter(title: "Old")],
+                                  ratings: ["ada": 2], reviewers: [ada]))
+        try await store.save(Book(id: 1, title: "Final", author: ada, editor: bob,
+                                  tags: ["c"], chapters: [Chapter(title: "New 1"), Chapter(title: "New 2")],
+                                  ratings: ["bob": 5], reviewers: [bob]))
+
+        #expect(try await store.rows("SELECT id, title, editor FROM Q_Book") == [[.integer(1), .text("Final"), .text("bob")]])
+        #expect(try await store.rows("SELECT value FROM Q_Book_tags") == [[.text("c")]])
+        #expect(try await store.rows("SELECT key, value FROM Q_Book_ratings") == [[.text("bob"), .integer(5)]])
+        #expect(try await store.rows("SELECT value FROM Q_Book_reviewers") == [[.text("bob")]])
+        #expect(try await store.rows("""
+            SELECT c.title FROM Q_Book_chapters bc JOIN Q_Chapter c ON c.id = bc.value ORDER BY bc."order"
+            """) == [[.text("New 1")], [.text("New 2")]])
+    }
+
+    @Test
+    func resavingLeavesOtherOwnersCollectionsAlone() async throws {
+        let store = try Store(schema: try Schema(SaveShelf.self))
+        try await store.save(SaveShelf(id: 1, labels: ["x"]), SaveShelf(id: 2, labels: ["y"]))
+        try await store.save(SaveShelf(id: 1, labels: ["z"]))
+
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveShelf_labels ORDER BY owner") == [
+            [.integer(1), .text("z")],
+            [.integer(2), .text("y")],
+        ])
     }
 
     // MARK: - Single relationships

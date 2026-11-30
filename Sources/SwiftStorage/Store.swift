@@ -53,8 +53,9 @@ public actor Store {
 
     /// Inserts each value, along with every value it references, in a single transaction.
     ///
-    /// Each value's type must be part of the schema. An `Identifiable` value that appears more than once
-    /// is written once; saving an id that's already stored fails, and nothing from the call is kept.
+    /// Each value's type must be part of the schema. An `Identifiable` value whose id is already stored
+    /// updates that row and replaces its collections; one that appears more than once in a call is written once.
+    /// If anything fails, nothing from the call is kept.
     public func save<A, each T>(_ first: A, _ others: repeat each T) throws(StoreError) {
         var allValuesToSave: Array<Any> = [first]
         repeat allValuesToSave.append(each others)

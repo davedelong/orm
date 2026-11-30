@@ -58,6 +58,8 @@ internal struct StoredTable: Identifiable {
     /// The columns `insert` binds a parameter for, in parameter order.
     var insertColumns: Array<Column> = []
     var insert: InsertStatement = InsertStatement(action: .insert(), tableName: Name(""), source: .defaultValues)
+    /// Clears an owner's rows from a multi-value table, so re-saving the owner replaces its collection instead of adding to it.
+    var deleteOwned: DeleteStatement?
     
     mutating func resolveStatements(using schema: Schema) {
         resolveCreate(using: schema)
@@ -67,7 +69,7 @@ internal struct StoredTable: Identifiable {
     private mutating func resolveInsert() {
         insertColumns = columns.filter { $0.isGenerated == false }
         
-        let source: InsertStatement.Source
+        var source: InsertStatement.Source
         let columnNames: ColumnNameList?
         if insertColumns.isEmpty {
             // e.g. a type whose only fields are collections: the row exists purely to own them
@@ -83,7 +85,25 @@ internal struct StoredTable: Identifiable {
         // nothing references a multi-value row, so those don't need it.
         let returning: Returning? = directTypeDescriptor == nil ? nil : [.expression(expression: .columnName(nil, nil, "id"))]
         
+        // an Identifiable's id says which row it is, so saving it again updates that row.
+        // DO UPDATE rather than REPLACE: REPLACE deletes the old row first, and the delete would cascade to everything referencing it.
+        if directTypeDescriptor?.isIdentifiable == true, case .rows(let values, _) = source {
+            var assignments = insertColumns.filter { $0.name.value != "id" }.map(\.name)
+            // DO UPDATE needs at least one assignment, and DO NOTHING would suppress the RETURNING row
+            if assignments.isEmpty { assignments = ["id"] }
+            let updates = assignments.map {
+                Upsert.ClausesElement.Do.UpdateSetElement(target: .columnName($0), expression: .columnName(nil, "excluded", $0))
+            }
+            let conflict = Upsert.ClausesElement.OnConflict(indexedColumns: [IndexedColumn(target: .columnName("id"))])
+            source = .rows(values: values, upsert: [Upsert.ClausesElement(onConflict: conflict, do: .updateSet(updateSet: List(updates)))])
+        }
+        
         insert = InsertStatement(action: .insert(), tableName: tableName, columnNameList: columnNames, source: source, returning: returning)
+        
+        if directTypeDescriptor == nil {
+            deleteOwned = DeleteStatement(qualifiedTableName: QualifiedTableName(tableName: tableName),
+                                          where: .columnName(nil, nil, "owner") == .bindParameter(.next))
+        }
     }
     
     private mutating func resolveCreate(using schema: Schema) {

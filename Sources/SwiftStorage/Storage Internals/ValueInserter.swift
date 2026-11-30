@@ -6,6 +6,7 @@
 //
 
 import SQLite3
+import SQLiteSyntax
 
 /// Inserts values, and everything they reference, for the duration of a single save.
 internal struct ValueInserter {
@@ -21,6 +22,7 @@ internal struct ValueInserter {
     /// Identifiable values already written by this save, so one referenced from several places gets a single row.
     private var written = Dictionary<WrittenKey, SQLiteValue>()
     private var sql = Dictionary<StoredTable.Kind, String>()
+    private var deleteSQL = Dictionary<StoredTable.Kind, String>()
 
     init(schema: Schema, executor: any SQLExecutor) {
         self.schema = schema
@@ -68,6 +70,10 @@ internal struct ValueInserter {
 
         // multi-value rows point back at this one, so they come after it
         for related in schema.multiValueTables(for: type.id) {
+            // only an Identifiable can already have rows; anything else was just created
+            if writtenKey != nil, let delete = related.deleteOwned {
+                try executor.query(try statement(for: delete, of: related), [id])
+            }
             try insertElements(of: value, into: related, owner: id)
         }
 
@@ -133,6 +139,13 @@ internal struct ValueInserter {
         if let cached = sql[table.kind] { return cached }
         let text = try table.insert.sql()
         sql[table.kind] = text
+        return text
+    }
+
+    private mutating func statement(for delete: DeleteStatement, of table: StoredTable) throws -> String {
+        if let cached = deleteSQL[table.kind] { return cached }
+        let text = try delete.sql()
+        deleteSQL[table.kind] = text
         return text
     }
 }
