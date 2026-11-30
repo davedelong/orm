@@ -90,6 +90,9 @@ internal struct ValueInserter {
         // (key, order, element) for each row; key and order are only present for the table shapes that have those columns
         let entries: Array<(key: Any?, order: Int?, element: Any)>
         switch collection {
+            // a to-one relationship is a single row, whose value may be nil
+            case _ where field.type.isComposite:
+                entries = [(nil, nil, collection)]
             case let array as any ArrayType:
                 entries = array.anyElements.enumerated().map { (nil, $0.offset, $0.element) }
             case let set as any SetType:
@@ -112,7 +115,12 @@ internal struct ValueInserter {
                     case ("order", _):
                         bindings.append(.integer(Int64(entry.order ?? 0)))
                     case (_, .foreignKey(_, let target, _)):
-                        bindings.append(try insert(entry.element, as: target))
+                        // the referenced row has to exist before this one can point at it
+                        if let element = unwrap(entry.element) {
+                            bindings.append(try insert(element, as: target))
+                        } else {
+                            bindings.append(.null)
+                        }
                     default:
                         bindings.append(try primitive(entry.element))
                 }

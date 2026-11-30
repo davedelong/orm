@@ -48,10 +48,12 @@ struct RelationshipTableTests {
     // MARK: - Which fields produce relationship tables
 
     @Test
-    func onlyMultiValueFieldsProduceRelationshipTables() throws {
+    func relationshipFieldsProduceRelationshipTables() throws {
         let tables = try relatedTables(for: Book.self)
         #expect(tables.map(\.tableName.value).sorted() == [
+            "Q_Book_author",
             "Q_Book_chapters",
+            "Q_Book_editor",
             "Q_Book_ratings",
             "Q_Book_reviewers",
             "Q_Book_tags",
@@ -62,7 +64,7 @@ struct RelationshipTableTests {
     func baseTableComesFirst() throws {
         let tables = try Schema(Book.self).tables(for: Book.self)
         #expect(tables.first?.kind == .direct(TypeDescriptor.for(Book.self)))
-        #expect(tables.count == 5)
+        #expect(tables.count == 7)
     }
 
     @Test
@@ -159,47 +161,59 @@ struct RelationshipTableTests {
         #expect(sql.contains("REFERENCES Q_Chapter"))
     }
 
-    // MARK: - Single relationships (foreign key columns on the base table)
+    // MARK: - Single relationships (join tables, one row per owner)
 
     @Test
-    func singleRelationshipsAreForeignKeys() throws {
+    func singleRelationshipsAreNotColumnsOnTheBaseTable() throws {
         let table = try baseTable(for: Book.self)
         #expect(table.columns == [
             .primaryKey(name: "id", type: .integer, autoincrement: false),
             .direct(name: "title", type: .text, canBeOptional: false),
-            .foreignKey(name: "author", target: TypeDescriptor.for(Author.self), canBeOptional: false),
-            .foreignKey(name: "editor", target: TypeDescriptor.for(Author.self), canBeOptional: true),
         ])
     }
 
     @Test
-    func requiredSingleRelationshipCascades() throws {
-        let table = try baseTable(for: Book.self)
-        let author = try #require(table.columnDefinition("author"))
-        let sql = try author.sql()
+    func requiredSingleRelationshipTable() throws {
+        let table = try relatedTable(for: Book.self, field: "author")
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(Book.self), canBeOptional: false),
+            .foreignKey(name: "value", target: TypeDescriptor.for(Author.self), canBeOptional: false),
+        ])
+        #expect(table.primaryKeyNames == ["owner"])
 
+        let sql = try #require(table.columnDefinition("value")).sql()
         #expect(sql.contains("NOT NULL"))
         #expect(sql.contains("REFERENCES Q_Author"))
         #expect(sql.contains("ON DELETE CASCADE"))
     }
 
     @Test
-    func optionalSingleRelationshipSetsNull() throws {
-        let table = try baseTable(for: Book.self)
-        let editor = try #require(table.columnDefinition("editor"))
-        let sql = try editor.sql()
+    func optionalSingleRelationshipTable() throws {
+        let table = try relatedTable(for: Book.self, field: "editor")
+        #expect(table.columns == [
+            .foreignKey(name: "owner", target: TypeDescriptor.for(Book.self), canBeOptional: false),
+            .foreignKey(name: "value", target: TypeDescriptor.for(Author.self), canBeOptional: true),
+        ])
+        #expect(table.primaryKeyNames == ["owner"])
 
+        let sql = try #require(table.columnDefinition("value")).sql()
         #expect(sql.contains("NOT NULL") == false)
         #expect(sql.contains("REFERENCES Q_Author"))
         #expect(sql.contains("ON DELETE SET NULL"))
     }
 
     @Test
+    func singleRelationshipOwnerIsRequired() throws {
+        let sql = try #require(try relatedTable(for: Book.self, field: "editor").columnDefinition("owner")).sql()
+        #expect(sql.contains("NOT NULL"))
+        #expect(sql.contains("REFERENCES Q_Book"))
+    }
+
+    @Test
     func singleRelationshipColumnMatchesTargetIDType() throws {
-        let table = try baseTable(for: Book.self)
         // Author's id is a String, so the foreign key column must be TEXT under STRICT
-        #expect(table.columnDefinition("author")?.typeName == .text)
-        #expect(table.columnDefinition("editor")?.typeName == .text)
+        #expect(try relatedTable(for: Book.self, field: "author").columnDefinition("value")?.typeName == .text)
+        #expect(try relatedTable(for: Book.self, field: "editor").columnDefinition("value")?.typeName == .text)
     }
 
     @Test
@@ -207,8 +221,7 @@ struct RelationshipTableTests {
         struct Bookmark {
             let chapter: Chapter
         }
-        let table = try baseTable(for: Bookmark.self)
-        #expect(table.columnDefinition("chapter")?.typeName == .integer)
+        #expect(try relatedTable(for: Bookmark.self, field: "chapter").columnDefinition("value")?.typeName == .integer)
     }
 
     // MARK: - SQL
@@ -230,6 +243,8 @@ struct RelationshipTableTests {
         ("chapters", ["owner", "order"]),   // Array: values may repeat, positions may not
         ("ratings", ["owner", "key"]),      // Dictionary: each key once per owner
         ("reviewers", ["owner", "value"]),
+        ("author", ["owner"]),            // to-one: one row per owner
+        ("editor", ["owner"]),
     ])
     func relationshipTablePrimaryKey(field: String, expected: Array<String>) throws {
         let table = try relatedTable(for: Book.self, field: field)

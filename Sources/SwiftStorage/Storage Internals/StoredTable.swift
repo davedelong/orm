@@ -139,7 +139,8 @@ extension StoredTable {
         var tables = [base]
         
         for field in fields {
-            if field.type.isCollection {
+            // to-one relationships get a join table too, just like collections
+            if field.type.isCollection || field.type.isComposite {
                 tables.append(try relatedTable(for: type, field: field))
             }
         }
@@ -170,9 +171,6 @@ extension StoredTable {
                 } else {
                     columns.append(.direct(name: Name(field.name), type: p.storageType, canBeOptional: field.type.isOptional))
                 }
-            } else {
-                // composite
-                columns.append(.foreignKey(name: Name(field.name), target: field.type.resolvedTypeDescriptor, canBeOptional: field.type.isOptional))
             }
         }
 
@@ -194,9 +192,12 @@ extension StoredTable {
 
         switch field.type.kind {
             case .singleValue: fatalError()
-            case .composite: fatalError()
             case .unknown: fatalError()
-
+                
+            case .composite:
+                keyType = nil
+                ordered = false
+                valueType = field.type
             case .set(let element):
                 keyType = nil
                 valueType = element
@@ -211,9 +212,9 @@ extension StoredTable {
                 ordered = false
         }
 
-        if field.type.isOptional { throw .multiValueFieldsCannotBeOptional(type.rawType, field.name) }
+        if field.type.isCollection && field.type.isOptional { throw .multiValueFieldsCannotBeOptional(type.rawType, field.name) }
         if valueType.isCollection { throw .multiValueFieldsCannotBeNested(type.rawType, field.name) }
-        if valueType.isOptional { throw .multiValueFieldsCannotNestOptionals(type.rawType, field.name) }
+        if field.type.isCollection && valueType.isOptional { throw .multiValueFieldsCannotNestOptionals(type.rawType, field.name) }
         
         pk.append("owner")
         columns.append(.foreignKey(name: "owner", target: type, canBeOptional: false))
@@ -230,11 +231,14 @@ extension StoredTable {
             columns.append(.direct(name: "order", type: .integer, canBeOptional: false))
         }
 
-        if pk.count == 1 { pk.append("value") }
+        // a to-one relationship has one row per owner; only collections need the value to tell rows apart
+        if pk.count == 1 && field.type.isCollection { pk.append("value") }
         if let primitiveType = valueType.primitiveSingleValueType {
             columns.append(.direct(name: "value", type: primitiveType.storageType, canBeOptional: false))
         } else if valueType.isComposite {
-            columns.append(.foreignKey(name: "value", target: valueType, canBeOptional: false))
+            let isOptional = valueType.isOptional
+            let target = valueType.resolvedTypeDescriptor
+            columns.append(.foreignKey(name: "value", target: target, canBeOptional: isOptional))
         } else {
             fatalError()
         }

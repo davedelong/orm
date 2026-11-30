@@ -297,7 +297,7 @@ struct StoreSaveTests {
                                   tags: [], chapters: [], ratings: [:], reviewers: []))
         try await store.save(Author(id: "ada", name: "Ada Lovelace"))
 
-        #expect(try await store.rows("SELECT id, author FROM Q_Book") == [[.integer(1), .text("ada")]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_author") == [[.integer(1), .text("ada")]])
         #expect(try await store.rows("SELECT name FROM Q_Author") == [[.text("Ada Lovelace")]])
     }
 
@@ -313,13 +313,26 @@ struct StoreSaveTests {
                                   tags: ["c"], chapters: [Chapter(title: "New 1"), Chapter(title: "New 2")],
                                   ratings: ["bob": 5], reviewers: [bob]))
 
-        #expect(try await store.rows("SELECT id, title, editor FROM Q_Book") == [[.integer(1), .text("Final"), .text("bob")]])
+        #expect(try await store.rows("SELECT id, title FROM Q_Book") == [[.integer(1), .text("Final")]])
+        // one row per owner, now pointing at the new editor
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_editor") == [[.integer(1), .text("bob")]])
         #expect(try await store.rows("SELECT value FROM Q_Book_tags") == [[.text("c")]])
         #expect(try await store.rows("SELECT key, value FROM Q_Book_ratings") == [[.text("bob"), .integer(5)]])
         #expect(try await store.rows("SELECT value FROM Q_Book_reviewers") == [[.text("bob")]])
         #expect(try await store.rows("""
             SELECT c.title FROM Q_Book_chapters bc JOIN Q_Chapter c ON c.id = bc.value ORDER BY bc."order"
             """) == [[.text("New 1")], [.text("New 2")]])
+    }
+
+    @Test
+    func resavingCanClearASingleRelationship() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        let ada = Author(id: "ada", name: "Ada")
+        try await store.save(Book(id: 1, title: "T", author: ada, editor: ada, tags: [], chapters: [], ratings: [:], reviewers: []))
+        try await store.save(Book(id: 1, title: "T", author: ada, editor: nil, tags: [], chapters: [], ratings: [:], reviewers: []))
+
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_editor") == [[.integer(1), .null]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_author") == [[.integer(1), .text("ada")]])
     }
 
     @Test
@@ -337,7 +350,7 @@ struct StoreSaveTests {
     // MARK: - Single relationships
 
     @Test
-    func referencedValuesAreInsertedFirstAndLinkedByID() async throws {
+    func singleRelationshipsAreLinkedThroughJoinTables() async throws {
         let store = try Store(schema: try Schema(SaveTrip.self))
         try await store.save(SaveTrip(name: "away", from: SavePlace(city: "Oslo"), to: SavePlace(city: "Lima")))
 
@@ -345,9 +358,9 @@ struct StoreSaveTests {
             [.integer(1), .text("Oslo")],
             [.integer(2), .text("Lima")],
         ])
-        #expect(try await store.rows(#"SELECT name, "from", "to" FROM Q_SaveTrip"#) == [
-            [.text("away"), .integer(1), .integer(2)],
-        ])
+        #expect(try await store.rows("SELECT id, name FROM Q_SaveTrip") == [[.integer(1), .text("away")]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveTrip_from") == [[.integer(1), .integer(1)]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveTrip_to") == [[.integer(1), .integer(2)]])
     }
 
     @Test
@@ -355,7 +368,9 @@ struct StoreSaveTests {
         let store = try Store(schema: try Schema(SaveTrip.self))
         try await store.save(SaveTrip(name: "stay", from: SavePlace(city: "Oslo"), to: nil))
 
-        #expect(try await store.rows(#"SELECT "from", "to" FROM Q_SaveTrip"#) == [[.integer(1), .null]])
+        // the row exists, recording that the relationship is empty
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveTrip_to") == [[.integer(1), .null]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveTrip_from") == [[.integer(1), .integer(1)]])
         #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePlace") == [[.integer(1)]])
     }
 
@@ -386,8 +401,8 @@ struct StoreSaveTests {
             [.text("ada"), .text("Ada")],
             [.text("bob"), .text("Bob")],
         ])
-        #expect(try await store.rows("SELECT id, title, author, editor FROM Q_Book") == [
-            [.integer(7), .text("Engines"), .text("ada"), .text("bob")],
+        #expect(try await store.rows("SELECT b.id, a.value, e.value FROM Q_Book b JOIN Q_Book_author a ON a.owner = b.id JOIN Q_Book_editor e ON e.owner = b.id") == [
+            [.integer(7), .text("ada"), .text("bob")],
         ])
         #expect(try await store.rows("SELECT owner, value FROM Q_Book_tags") == [[.integer(7), .text("math")]])
         #expect(try await store.rows("SELECT owner, key, value FROM Q_Book_ratings") == [
@@ -414,7 +429,7 @@ struct StoreSaveTests {
         let store = try Store(schema: try Schema(Book.self))
         try await store.save(book)
 
-        #expect(try await store.rows("SELECT editor FROM Q_Book") == [[.null]])
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_editor") == [[.integer(1), .null]])
         for table in ["Q_Book_tags", "Q_Book_chapters", "Q_Book_ratings", "Q_Book_reviewers", "Q_Chapter"] {
             #expect(try await store.rows("SELECT COUNT(*) FROM \(table)") == [[.integer(0)]], "\(table)")
         }
@@ -442,7 +457,7 @@ struct StoreSaveTests {
         try await store.save(first, second)
 
         #expect(try await store.rows("SELECT COUNT(*) FROM Q_Author") == [[.integer(1)]])
-        #expect(try await store.rows("SELECT id, author, editor FROM Q_Book ORDER BY id") == [
+        #expect(try await store.rows("SELECT b.id, a.value, e.value FROM Q_Book b JOIN Q_Book_author a ON a.owner = b.id JOIN Q_Book_editor e ON e.owner = b.id ORDER BY b.id") == [
             [.integer(1), .text("ada"), .null],
             [.integer(2), .text("ada"), .text("ada")],
         ])
