@@ -9,6 +9,7 @@ import Foundation
 import Testing
 @testable import SwiftStorage
 import SQLiteSyntax
+import SQLite3
 
 // Declared at file scope so their table names are stable (see RelationshipTableTests).
 
@@ -82,11 +83,17 @@ struct StoreSaveTests {
     // MARK: - Generated statements
 
     @Test
-    func insertBindsEveryStoredColumnAndReturnsID() throws {
+    func insertBindsEveryColumnIncludingGeneratedIDs() throws {
+        // ids are assigned before writing, since a multi-row insert returns its rows in no particular order
         let table = try baseTable(for: SaveNote.self)
-        // the autoincrementing id is SQLite's to fill in
-        #expect(table.insertColumns.map(\.name.value) == ["text", "pinned", "rating"])
-        #expect(try table.insert.sql() == "INSERT INTO Q_SaveNote ( text , pinned , rating ) VALUES ( ? , ? , ? ) RETURNING id")
+        #expect(table.insertColumns.map(\.name.value) == ["id", "text", "pinned", "rating"])
+        #expect(try table.insert(rowCount: 1).sql() == "INSERT INTO Q_SaveNote ( id , text , pinned , rating ) VALUES ( ? , ? , ? , ? )")
+    }
+
+    @Test
+    func insertWritesSeveralRowsAtOnce() throws {
+        let table = try baseTable(for: SaveNote.self)
+        #expect(try table.insert(rowCount: 3).sql() == "INSERT INTO Q_SaveNote ( id , text , pinned , rating ) VALUES ( ? , ? , ? , ? ) , ( ? , ? , ? , ? ) , ( ? , ? , ? , ? )")
     }
 
     @Test
@@ -98,38 +105,37 @@ struct StoreSaveTests {
     @Test
     func identifiableInsertUpsertsOnItsID() throws {
         let table = try baseTable(for: SavePerson.self)
-        #expect(try table.insert.sql() == "INSERT INTO Q_SavePerson ( id , name , nickname ) VALUES ( ? , ? , ? ) ON CONFLICT ( id ) DO UPDATE SET name = excluded.name , nickname = excluded.nickname RETURNING id")
+        #expect(try table.insert(rowCount: 2).sql() == "INSERT INTO Q_SavePerson ( id , name , nickname ) VALUES ( ? , ? , ? ) , ( ? , ? , ? ) ON CONFLICT ( id ) DO UPDATE SET name = excluded.name , nickname = excluded.nickname")
     }
 
     @Test
-    func identifiableWithOnlyAnIDStillReturnsItOnConflict() throws {
+    func identifiableWithOnlyAnIDStillUpserts() throws {
         let table = try baseTable(for: SaveShelf.self)
-        #expect(try table.insert.sql() == "INSERT INTO Q_SaveShelf ( id ) VALUES ( ? ) ON CONFLICT ( id ) DO UPDATE SET id = excluded.id RETURNING id")
+        #expect(try table.insert(rowCount: 1).sql() == "INSERT INTO Q_SaveShelf ( id ) VALUES ( ? ) ON CONFLICT ( id ) DO UPDATE SET id = excluded.id")
     }
 
     @Test
     func nonIdentifiableInsertDoesNotUpsert() throws {
-        #expect(try baseTable(for: SaveNote.self).insert.sql().contains("ON CONFLICT") == false)
+        #expect(try baseTable(for: SaveNote.self).insert(rowCount: 1).sql().contains("ON CONFLICT") == false)
     }
 
     @Test
     func multiValueTablesDeleteByOwner() throws {
         let table = try relatedTable(for: Book.self, field: "tags")
-        #expect(try table.deleteOwned?.sql() == "DELETE FROM Q_Book_tags WHERE owner == ?")
-        #expect(try baseTable(for: Book.self).deleteOwned == nil)
+        #expect(try table.deleteOwned(ownerCount: 2)?.sql() == "DELETE FROM Q_Book_tags WHERE owner IN ( ? , ? )")
+        #expect(try baseTable(for: Book.self).deleteOwned(ownerCount: 1) == nil)
     }
 
     @Test
-    func typeWithOnlyCollectionsInsertsDefaultValues() throws {
+    func typeWithOnlyCollectionsInsertsJustItsID() throws {
         let table = try baseTable(for: RelScrapbook.self)
-        #expect(try table.insert.sql() == "INSERT INTO Q_RelScrapbook DEFAULT VALUES RETURNING id")
+        #expect(try table.insert(rowCount: 1).sql() == "INSERT INTO Q_RelScrapbook ( id ) VALUES ( ? )")
     }
 
     @Test
-    func multiValueInsertReturnsNothing() throws {
+    func multiValueInsertColumns() throws {
         let table = try relatedTable(for: Book.self, field: "chapters")
         #expect(table.insertColumns.map(\.name.value) == ["owner", "order", "value"])
-        #expect(table.insert.returning == nil)
     }
 
     // MARK: - Converting values
@@ -523,5 +529,114 @@ struct StoreSaveTests {
             [.integer(2), .integer(3)],
         ])
         #expect(try await store.rows("SELECT owner, key, value FROM Q_SaveNode_links") == [[.integer(1), .text("mid"), .integer(2)]])
+    }
+
+    // MARK: - Batching
+
+    @Test
+    func valuesOfOneTypeAreInsertedTogether() throws {
+        let notes = (1...100).map { SaveNote(text: "\($0)", pinned: false, rating: nil) }
+        let (statements, connection) = try writing(notes, schema: try Schema(SaveNote.self))
+
+        #expect(statements.filter { $0.hasPrefix("INSERT") }.count == 1)
+        #expect(try connection.query("SELECT COUNT(*), MIN(id), MAX(id) FROM Q_SaveNote") == [[.integer(100), .integer(1), .integer(100)]])
+    }
+
+    @Test
+    func batchesStayWithinTheParameterLimit() throws {
+        // 4 columns per note and room for 9 parameters: 2 rows per statement
+        let notes = (1...5).map { SaveNote(text: "\($0)", pinned: false, rating: nil) }
+        let (statements, connection) = try writing(notes, schema: try Schema(SaveNote.self), parameterLimit: 9)
+
+        #expect(statements.filter { $0.hasPrefix("INSERT") }.count == 3)
+        #expect(try connection.query("SELECT text FROM Q_SaveNote ORDER BY id") == (1...5).map { [.text("\($0)")] })
+    }
+
+    @Test
+    func baseRowsAreWrittenBeforeJoinRows() throws {
+        let books = (1...3).map {
+            Book(id: $0, title: "\($0)", author: Author(id: "a\($0)", name: "A"), editor: nil,
+                 tags: ["t"], chapters: [Chapter(title: "c")], ratings: ["r": 1], reviewers: [])
+        }
+        let (statements, _) = try writing(books, schema: try Schema(Book.self))
+        let inserts = statements.filter { $0.hasPrefix("INSERT") }
+
+        // one statement per table that has rows: Book, Author, Chapter, and the author, editor, tags, chapters and ratings joins
+        #expect(inserts.count == 8)
+        // "INSERT INTO Q_<Type>[_<field>] ..."
+        let isJoin = { (sql: String) in sql.split(separator: " ")[2].dropFirst(2).contains("_") }
+        let lastBase = try #require(inserts.lastIndex { isJoin($0) == false })
+        let firstJoin = try #require(inserts.firstIndex(where: isJoin))
+        #expect(lastBase < firstJoin)
+    }
+
+    @Test
+    func resavingSeveralOwnersClearsTheirRowsTogether() throws {
+        let shelves = (1...4).map { SaveShelf(id: $0, labels: ["x\($0)"]) }
+        let schema = try Schema(SaveShelf.self)
+        let connection = try Connection(location: .memory)
+        try DefaultMigrator().migrate(existingTables: [:], schema: schema, using: connection)
+        _ = try writing(shelves, schema: schema, connection: connection)
+
+        let replacements = (1...4).map { SaveShelf(id: $0, labels: ["y\($0)"]) }
+        let (statements, _) = try writing(replacements, schema: schema, connection: connection)
+
+        #expect(statements.filter { $0.hasPrefix("DELETE") }.count == 1)
+        #expect(try connection.query("SELECT value FROM Q_SaveShelf_labels ORDER BY owner") == (1...4).map { [.text("y\($0)")] })
+    }
+
+    @Test
+    func generatedIDsNeverReuseDeletedOnes() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        try await store.save(SaveNote(text: "1", pinned: false, rating: nil), SaveNote(text: "2", pinned: false, rating: nil))
+        try await store.rows("DELETE FROM Q_SaveNote WHERE id = 2")
+        try await store.save(SaveNote(text: "3", pinned: false, rating: nil))
+
+        // AUTOINCREMENT's promise: 2 was issued once, so it's never issued again
+        #expect(try await store.rows("SELECT id, text FROM Q_SaveNote ORDER BY id") == [
+            [.integer(1), .text("1")],
+            [.integer(3), .text("3")],
+        ])
+    }
+
+    @Test
+    func generatedIDsFollowRowsInsertedElsewhere() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        try await store.rows("INSERT INTO Q_SaveNote (id, text, pinned) VALUES (41, 'manual', 0)")
+        try await store.save(SaveNote(text: "next", pinned: false, rating: nil))
+
+        #expect(try await store.rows("SELECT id FROM Q_SaveNote WHERE text = 'next'") == [[.integer(42)]])
+    }
+
+    // MARK: - Helpers
+
+    /// Saves `values` through a `ValueInserter`, returning the SQL of every statement it ran, in order.
+    private func writing(_ values: Array<Any>, schema: SwiftStorage.Schema, connection existing: Connection? = nil,
+                         parameterLimit: Int32? = nil) throws -> (statements: Array<String>, connection: Connection) {
+        let connection = try existing ?? {
+            let c = try Connection(location: .memory)
+            try DefaultMigrator().migrate(existingTables: [:], schema: schema, using: c)
+            return c
+        }()
+        if let parameterLimit { sqlite3_limit(connection.handle, SQLITE_LIMIT_VARIABLE_NUMBER, parameterLimit) }
+
+        final class Log { var statements = Array<String>() }
+        let log = Log()
+        let context = Unmanaged.passUnretained(log).toOpaque()
+        sqlite3_trace_v2(connection.handle, UInt32(SQLITE_TRACE_STMT), { _, context, _, sql in
+            let log = Unmanaged<Log>.fromOpaque(context!).takeUnretainedValue()
+            log.statements.append(String(cString: sql!.assumingMemoryBound(to: CChar.self)))
+            return 0
+        }, context)
+        defer { sqlite3_trace_v2(connection.handle, 0, nil, nil) }
+
+        try connection.transaction { executor in
+            var inserter = ValueInserter(schema: schema, executor: executor)
+            for value in values {
+                try inserter.add(value, as: TypeDescriptor.for(type(of: value)))
+            }
+            try inserter.write()
+        }
+        return (withExtendedLifetime(log) { log.statements }, connection)
     }
 }

@@ -27,12 +27,6 @@ internal struct StoredTable: Identifiable {
                 case .foreignKey(let name, _, _): return name
             }
         }
-        
-        /// SQLite generates this column's value, so inserts leave it out.
-        var isGenerated: Bool {
-            if case .primaryKey(_, _, autoincrement: true) = self { return true }
-            return false
-        }
     }
     
     var id: Kind { kind }
@@ -55,41 +49,24 @@ internal struct StoredTable: Identifiable {
     
     var create: CreateTableStatement = CreateTableStatement(name: "")
     
-    /// The columns `insert` binds a parameter for, in parameter order.
-    var insertColumns: Array<Column> = []
-    var insert: InsertStatement = InsertStatement(action: .insert(), tableName: Name(""), source: .defaultValues)
-    /// Clears an owner's rows from a multi-value table, so re-saving the owner replaces its collection instead of adding to it.
-    var deleteOwned: DeleteStatement?
-    
     mutating func resolveStatements(using schema: Schema) {
         resolveCreate(using: schema)
-        resolveInsert()
     }
     
-    private mutating func resolveInsert() {
-        insertColumns = columns.filter { $0.isGenerated == false }
-        
-        var source: InsertStatement.Source
-        let columnNames: ColumnNameList?
-        if insertColumns.isEmpty {
-            // e.g. a type whose only fields are collections: the row exists purely to own them
-            source = .defaultValues
-            columnNames = nil
-        } else {
-            let parameters = insertColumns.map { _ in Expression.bindParameter(.next) }
-            source = .rows(values: .values(Values(values: [Values.ValuesElement(expressions: List(parameters))])))
-            columnNames = ColumnNameList(columnNames: List(insertColumns.map(\.name)))
-        }
-        
-        // the returned id is what foreign keys store, whether it's the value's own id or one SQLite generated.
-        // nothing references a multi-value row, so those don't need it.
-        let returning: Returning? = directTypeDescriptor == nil ? nil : [.expression(expression: .columnName(nil, nil, "id"))]
+    /// The columns an insert binds, in parameter order.
+    /// This includes a generated id: saving assigns ids up front, because a multi-row insert's RETURNING rows come back in no particular order.
+    var insertColumns: Array<Column> { columns }
+    
+    /// Inserts `rowCount` rows, binding `insertColumns` for each in turn.
+    func insert(rowCount: Int) -> InsertStatement {
+        let row = Values.ValuesElement(expressions: List(insertColumns.map { _ in Expression.bindParameter(.next) }))
+        var source = InsertStatement.Source.rows(values: .values(Values(values: List(Array(repeating: row, count: rowCount)))))
         
         // an Identifiable's id says which row it is, so saving it again updates that row.
         // DO UPDATE rather than REPLACE: REPLACE deletes the old row first, and the delete would cascade to everything referencing it.
         if directTypeDescriptor?.isIdentifiable == true, case .rows(let values, _) = source {
             var assignments = insertColumns.filter { $0.name.value != "id" }.map(\.name)
-            // DO UPDATE needs at least one assignment, and DO NOTHING would suppress the RETURNING row
+            // DO UPDATE needs at least one assignment
             if assignments.isEmpty { assignments = ["id"] }
             let updates = assignments.map {
                 Upsert.ClausesElement.Do.UpdateSetElement(target: .columnName($0), expression: .columnName(nil, "excluded", $0))
@@ -98,12 +75,17 @@ internal struct StoredTable: Identifiable {
             source = .rows(values: values, upsert: [Upsert.ClausesElement(onConflict: conflict, do: .updateSet(updateSet: List(updates)))])
         }
         
-        insert = InsertStatement(action: .insert(), tableName: tableName, columnNameList: columnNames, source: source, returning: returning)
-        
-        if directTypeDescriptor == nil {
-            deleteOwned = DeleteStatement(qualifiedTableName: QualifiedTableName(tableName: tableName),
-                                          where: .columnName(nil, nil, "owner") == .bindParameter(.next))
-        }
+        return InsertStatement(action: .insert(), tableName: tableName,
+                               columnNameList: ColumnNameList(columnNames: List(insertColumns.map(\.name))),
+                               source: source)
+    }
+    
+    /// Clears the rows of `ownerCount` owners from a multi-value table, so re-saving an owner replaces its collection instead of adding to it.
+    func deleteOwned(ownerCount: Int) -> DeleteStatement? {
+        guard directTypeDescriptor == nil else { return nil }
+        let owners = Array(repeating: Expression.bindParameter(.next), count: ownerCount)
+        return DeleteStatement(qualifiedTableName: QualifiedTableName(tableName: tableName),
+                               where: .inExpression(.columnName(nil, nil, "owner"), negated: false, owners))
     }
     
     private mutating func resolveCreate(using schema: Schema) {

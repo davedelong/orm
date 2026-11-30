@@ -109,6 +109,13 @@ extension SQLExecutor {
         }
     }
     
+    /// The most parameters one statement may bind (`SQLITE_LIMIT_VARIABLE_NUMBER`).
+    var maximumParameterCount: Int {
+        get throws(SQLiteError) {
+            try withHandle { Int(sqlite3_limit($0, SQLITE_LIMIT_VARIABLE_NUMBER, -1)) }
+        }
+    }
+
     /// Runs a single statement with `bindings` as its parameters, returning every row it produces.
     @discardableResult
     func query(_ sql: String, _ bindings: Array<SQLiteValue> = []) throws(SQLiteError) -> Array<Array<SQLiteValue>> {

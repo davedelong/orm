@@ -74,8 +74,9 @@ public actor Store {
             try connection.transaction { executor in
                 var inserter = ValueInserter(schema: schema, executor: executor)
                 for (value, type) in resolved {
-                    try inserter.insert(value, as: type)
+                    try inserter.add(value, as: type)
                 }
+                try inserter.write()
             }
         } catch {
             throw .init(error)

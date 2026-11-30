@@ -8,7 +8,10 @@
 import SQLite3
 import SQLiteSyntax
 
-/// Inserts values, and everything they reference, for the duration of a single save.
+/// Collects the rows for a single save, then writes each table's rows with as few statements as possible.
+///
+/// Every row's id is known before anything is written (an Identifiable's own id, or one allocated here),
+/// so values can be gathered from the whole save first and the rows written table by table afterwards.
 internal struct ValueInserter {
 
     private struct WrittenKey: Hashable {
@@ -16,71 +19,107 @@ internal struct ValueInserter {
         let id: SQLiteValue
     }
 
+    private struct StatementKey: Hashable {
+        let table: StoredTable.Kind
+        let isDelete: Bool
+        let count: Int
+    }
+
+    private struct PendingRows {
+        let table: StoredTable
+        var rows = Array<Array<SQLiteValue>>()
+        /// Owners whose existing rows must go before `rows` are written.
+        var ownersToClear = Array<SQLiteValue>()
+    }
+
     let schema: Schema
     let executor: any SQLExecutor
 
-    /// Identifiable values already written by this save, so one referenced from several places gets a single row.
-    private var written = Dictionary<WrittenKey, SQLiteValue>()
-    private var sql = Dictionary<StoredTable.Kind, String>()
-    private var deleteSQL = Dictionary<StoredTable.Kind, String>()
+    /// Identifiable values already gathered by this save, so one referenced from several places gets a single row.
+    private var written = Set<WrittenKey>()
+    private var nextID = Dictionary<StoredTable.Kind, Int64>()
+    private var pending = Dictionary<StoredTable.Kind, PendingRows>()
+    /// Tables in the order they were first reached, so the writes are deterministic.
+    private var tableOrder = Array<StoredTable.Kind>()
+    private var sql = Dictionary<StatementKey, String>()
 
     init(schema: Schema, executor: any SQLExecutor) {
         self.schema = schema
         self.executor = executor
     }
 
-    /// Inserts `value`, whose resolved type is `type`, and returns the id foreign keys use to refer to it.
+    /// Gathers the rows for `value`, whose resolved type is `type`, and everything it references.
+    /// Returns the id that other rows use to refer to it.
     @discardableResult
-    mutating func insert(_ value: Any, as type: TypeDescriptor) throws -> SQLiteValue {
+    mutating func add(_ value: Any, as type: TypeDescriptor) throws -> SQLiteValue {
         guard let table = schema.directTable(for: type.id), let fields = type.fields else {
             throw StoreError.typeNotPartOfSchema(type.rawType)
         }
 
-        var writtenKey: WrittenKey?
+        let id: SQLiteValue
+        let isIdentifiable: Bool
         if let idField = type.idField {
-            let key = WrittenKey(type: type.id, id: try primitive(try self.field(idField, of: value)))
-            if let existing = written[key] { return existing }
-            writtenKey = key
+            id = try primitive(try self.field(idField, of: value))
+            guard written.insert(WrittenKey(type: type.id, id: id)).inserted else { return id }
+            isIdentifiable = true
+        } else {
+            id = try allocateID(in: table)
+            isIdentifiable = false
         }
 
         let fieldsByName = fields.keyedBy(\.name)
-        var bindings = Array<SQLiteValue>()
+        var row = Array<SQLiteValue>()
         for column in table.insertColumns {
-            guard let field = fieldsByName[column.name.value] else { throw StoreError.typeNotPartOfSchema(type.rawType) }
-            let fieldValue = try self.field(field, of: value)
-
             switch column {
-                case .primaryKey, .direct:
-                    bindings.append(try primitive(fieldValue))
-                case .foreignKey(_, let target, _):
-                    // the referenced row has to exist before this one can point at it
-                    if let referenced = unwrap(fieldValue) {
-                        bindings.append(try insert(referenced, as: target))
-                    } else {
-                        bindings.append(.null)
-                    }
+                case .primaryKey:
+                    row.append(id)
+                case .direct(let name, _, _):
+                    guard let field = fieldsByName[name.value] else { throw StoreError.typeNotPartOfSchema(type.rawType) }
+                    row.append(try primitive(try self.field(field, of: value)))
+                case .foreignKey:
+                    // base tables are written before join tables, but in no particular order among themselves
+                    preconditionFailure("relationships are stored in join tables, not on \(table.tableName.value)")
             }
         }
+        append(row, to: table)
 
-        let rows = try executor.query(try statement(for: table), bindings)
-        guard let id = rows.first?.first else {
-            throw SQLiteError(code: SQLITE_ERROR, message: "inserting into \(table.tableName.value) returned no id", handle: nil)
-        }
-        if let writtenKey { written[writtenKey] = id }
-
-        // multi-value rows point back at this one, so they come after it
         for related in schema.multiValueTables(for: type.id) {
             // only an Identifiable can already have rows; anything else was just created
-            if writtenKey != nil, let delete = related.deleteOwned {
-                try executor.query(try statement(for: delete, of: related), [id])
+            if isIdentifiable {
+                pending[related.kind, default: PendingRows(table: related)].ownersToClear.append(id)
             }
-            try insertElements(of: value, into: related, owner: id)
+            try addElements(of: value, into: related, owner: id)
         }
 
         return id
     }
 
-    private mutating func insertElements(of value: Any, into table: StoredTable, owner: SQLiteValue) throws {
+    /// Writes everything gathered so far.
+    mutating func write() throws {
+        let limit = try executor.maximumParameterCount
+        // join rows reference both their owner and their value, so every base row has to exist first
+        let direct = tableOrder.filter { pending[$0]?.table.directTypeDescriptor != nil }
+        let related = pending.keys.filter { pending[$0]?.table.directTypeDescriptor == nil }
+            .sorted { $0.orderingName < $1.orderingName }
+
+        for kind in direct + related {
+            guard let batch = pending[kind] else { continue }
+            for owners in batch.ownersToClear.chunks(of: limit) {
+                guard let delete = batch.table.deleteOwned(ownerCount: owners.count) else { continue }
+                try executor.query(try statement(StatementKey(table: kind, isDelete: true, count: owners.count), delete), Array(owners))
+            }
+
+            let rowsPerStatement = max(1, limit / max(1, batch.table.insertColumns.count))
+            for rows in batch.rows.chunks(of: rowsPerStatement) {
+                let insert = batch.table.insert(rowCount: rows.count)
+                try executor.query(try statement(StatementKey(table: kind, isDelete: false, count: rows.count), insert), rows.flatMap { $0 })
+            }
+        }
+        pending.removeAll()
+        tableOrder.removeAll()
+    }
+
+    private mutating func addElements(of value: Any, into table: StoredTable, owner: SQLiteValue) throws {
         guard case .multiValue(let ownerType, let fieldName) = table.kind,
               let field = ownerType.fields?.first(where: { $0.name == fieldName }) else {
             throw StoreError.typeNotPartOfSchema(Swift.type(of: value))
@@ -103,30 +142,58 @@ internal struct ValueInserter {
                 throw StoreError.typeNotPartOfSchema(Swift.type(of: collection))
         }
 
-        let sql = try statement(for: table)
         for entry in entries {
-            var bindings = Array<SQLiteValue>()
+            var row = Array<SQLiteValue>()
             for column in table.insertColumns {
                 switch (column.name.value, column) {
                     case ("owner", _):
-                        bindings.append(owner)
+                        row.append(owner)
                     case ("key", _):
-                        bindings.append(try primitive(entry.key as Any))
+                        row.append(try primitive(entry.key as Any))
                     case ("order", _):
-                        bindings.append(.integer(Int64(entry.order ?? 0)))
+                        row.append(.integer(Int64(entry.order ?? 0)))
                     case (_, .foreignKey(_, let target, _)):
-                        // the referenced row has to exist before this one can point at it
                         if let element = unwrap(entry.element) {
-                            bindings.append(try insert(element, as: target))
+                            row.append(try add(element, as: target))
                         } else {
-                            bindings.append(.null)
+                            row.append(.null)
                         }
                     default:
-                        bindings.append(try primitive(entry.element))
+                        row.append(try primitive(entry.element))
                 }
             }
-            try executor.query(sql, bindings)
+            append(row, to: table)
         }
+    }
+
+    private mutating func append(_ row: Array<SQLiteValue>, to table: StoredTable) {
+        if tableOrder.contains(table.kind) == false { tableOrder.append(table.kind) }
+        pending[table.kind, default: PendingRows(table: table)].rows.append(row)
+    }
+
+    /// The next id for a non-Identifiable row of `table`.
+    private mutating func allocateID(in table: StoredTable) throws -> SQLiteValue {
+        let id: Int64
+        if let next = nextID[table.kind] {
+            id = next
+        } else {
+            // AUTOINCREMENT never reuses an id, even a deleted one, so start past both the highest row and the highest ever issued.
+            // The save's transaction is IMMEDIATE, so no other connection can claim these before they're written.
+            let name = table.tableName.value
+            let highest = try executor.query("""
+                SELECT MAX(x) FROM (
+                    SELECT MAX(id) AS x FROM "\(name)"
+                    UNION ALL SELECT seq FROM sqlite_sequence WHERE name = ?
+                )
+                """, [.text(name)])
+            if case .integer(let last) = highest.first?.first {
+                id = last + 1
+            } else {
+                id = 1
+            }
+        }
+        nextID[table.kind] = id + 1
+        return .integer(id)
     }
 
     private func field(_ field: TypeDescriptor.Field, of value: Any) throws -> Any {
@@ -143,17 +210,25 @@ internal struct ValueInserter {
         return converted
     }
 
-    private mutating func statement(for table: StoredTable) throws -> String {
-        if let cached = sql[table.kind] { return cached }
-        let text = try table.insert.sql()
-        sql[table.kind] = text
+    private mutating func statement(_ key: StatementKey, _ syntax: some Syntax) throws -> String {
+        if let cached = sql[key] { return cached }
+        let text = try syntax.sql()
+        sql[key] = text
         return text
     }
+}
 
-    private mutating func statement(for delete: DeleteStatement, of table: StoredTable) throws -> String {
-        if let cached = deleteSQL[table.kind] { return cached }
-        let text = try delete.sql()
-        deleteSQL[table.kind] = text
-        return text
+extension StoredTable.Kind {
+    fileprivate var orderingName: String {
+        switch self {
+            case .direct(let t): return t.name
+            case .multiValue(let t, let f): return "\(t.name).\(f)"
+        }
+    }
+}
+
+extension Array {
+    fileprivate func chunks(of size: Int) -> Array<ArraySlice<Element>> {
+        stride(from: 0, to: count, by: size).map { self[$0 ..< Swift.min($0 + size, count)] }
     }
 }
