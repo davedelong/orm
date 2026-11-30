@@ -187,26 +187,32 @@ func isMultiValue(_ t: any Any.Type) -> Bool {
 
 internal protocol ArrayType {
     static var elementType: Any.Type { get }
+    var anyElements: Array<Any> { get }
 }
 
 internal protocol SetType {
     static var elementType: Any.Type { get }
+    var anyElements: Array<Any> { get }
 }
 
 internal protocol DictionaryType {
     static var keyType: Any.Type { get }
     static var valueType: Any.Type { get }
+    var anyPairs: Array<(key: Any, value: Any)> { get }
 }
 
 extension Array: ArrayType {
     static var elementType: any Any.Type { Element.self }
+    var anyElements: Array<Any> { map { $0 } }
 }
 
 extension Set: SetType {
     static var elementType: any Any.Type { Element.self }
+    var anyElements: Array<Any> { map { $0 } }
 }
 
 extension Dictionary: DictionaryType {
     static var keyType: Any.Type { Key.self }
     static var valueType: any Any.Type { Value.self }
+    var anyPairs: Array<(key: Any, value: Any)> { map { ($0.key, $0.value) } }
 }

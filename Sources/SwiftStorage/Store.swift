@@ -51,26 +51,42 @@ public actor Store {
         
     }
 
+    /// Inserts each value, along with every value it references, in a single transaction.
+    ///
+    /// Each value's type must be part of the schema. An `Identifiable` value that appears more than once
+    /// is written once; saving an id that's already stored fails, and nothing from the call is kept.
     public func save<A, each T>(_ first: A, _ others: repeat each T) throws(StoreError) {
-        // first, get an array of all the values
         var allValuesToSave: Array<Any> = [first]
         repeat allValuesToSave.append(each others)
         
-        // unwrap optionals etc
-        var valuesGroupedByResolvedTypeID = Dictionary<ObjectIdentifier, [Any]>()
+        // check every value before writing any, so a bad one doesn't leave the others half-done
+        var resolved = Array<(value: Any, type: TypeDescriptor)>()
         for value in allValuesToSave {
-            let t = type(of: value)
-            guard let unwrapped = unwrap(value) else { throw .cannotSaveNilValue(t) }
+            guard let unwrapped = unwrap(value) else { throw .cannotSaveNilValue(type(of: value)) }
             
-            let id = ObjectIdentifier(t)
-            valuesGroupedByResolvedTypeID[id, default: []].append(unwrapped)
+            let descriptor = TypeDescriptor.for(type(of: unwrapped))
+            guard schema.directTable(for: descriptor.id) != nil else { throw .typeNotPartOfSchema(descriptor.rawType) }
+            resolved.append((unwrapped, descriptor))
         }
         
-        // make sure all the types are known, non-relational types
-        for (typeID, values) in valuesGroupedByResolvedTypeID {
-            guard let table = schema.storedTables.first(where: { $0.directTypeDescriptor?.id == typeID }) else {
-                throw .typeNotPartOfSchema(type(of: values[0]))
+        do {
+            try connection.transaction { executor in
+                var inserter = ValueInserter(schema: schema, executor: executor)
+                for (value, type) in resolved {
+                    try inserter.insert(value, as: type)
+                }
             }
+        } catch {
+            throw .init(error)
+        }
+    }
+    
+    /// Every row `sql` produces. For tests and debugging.
+    internal func rows(_ sql: String, _ bindings: Array<SQLiteValue> = []) throws(StoreError) -> Array<Array<SQLiteValue>> {
+        do {
+            return try connection.query(sql, bindings)
+        } catch {
+            throw .sqlite(error)
         }
     }
 }

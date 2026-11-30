@@ -109,6 +109,34 @@ extension SQLExecutor {
         }
     }
     
+    /// Runs a single statement with `bindings` as its parameters, returning every row it produces.
+    @discardableResult
+    func query(_ sql: String, _ bindings: Array<SQLiteValue> = []) throws(SQLiteError) -> Array<Array<SQLiteValue>> {
+        return try withHandle { handle -> Array<Array<SQLiteValue>> in
+            var prepared: OpaquePointer?
+            var rc = sqlite3_prepare_v2(handle, sql, -1, &prepared, nil)
+            guard rc == SQLITE_OK, let statement = prepared else {
+                throw SQLiteError(code: rc, message: nil, handle: handle)
+            }
+            defer { sqlite3_finalize(statement) }
+
+            for (offset, value) in bindings.enumerated() {
+                rc = value.bind(to: statement, at: Int32(offset + 1))
+                guard rc == SQLITE_OK else { throw SQLiteError(code: rc, message: nil, handle: handle) }
+            }
+
+            let columnCount = sqlite3_column_count(statement)
+            var results = Array<Array<SQLiteValue>>()
+            rc = sqlite3_step(statement)
+            while rc == SQLITE_ROW {
+                results.append((0 ..< columnCount).map { SQLiteValue(column: $0, of: statement) })
+                rc = sqlite3_step(statement)
+            }
+            guard rc == SQLITE_DONE else { throw SQLiteError(code: rc, message: nil, handle: handle) }
+            return results
+        }
+    }
+
     /// The `CREATE TABLE` text of each table in the database, keyed by lowercased table name.
     /// SQLite's internal tables (like `sqlite_sequence`) are excluded.
     var tableDefinitions: Dictionary<Name<Table>, String> {

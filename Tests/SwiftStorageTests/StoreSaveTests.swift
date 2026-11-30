@@ -1,0 +1,355 @@
+//
+//  StoreSaveTests.swift
+//  ORM
+//
+//  Created by Dave DeLong on 11/30/26.
+//
+
+import Foundation
+import Testing
+@testable import SwiftStorage
+import SQLiteSyntax
+
+// Declared at file scope so their table names are stable (see RelationshipTableTests).
+
+struct SaveNote {
+    let text: String
+    let pinned: Bool
+    let rating: Double?
+}
+
+struct SavePerson: Identifiable {
+    let id: String
+    let name: String
+    let nickname: String?
+}
+
+enum SaveMood: String {
+    case happy, grumpy
+}
+
+enum SavePriority: Int {
+    case low = 1
+    case high = 9
+}
+
+struct SavePrimitives {
+    let bool: Bool
+    let int8: Int8
+    let int: Int
+    let uint64: UInt64
+    let float: Float
+    let double: Double
+    let date: Date
+    let character: Character
+    let string: String
+    let uuid: UUID
+    let url: URL
+    let data: Data
+    let mood: SaveMood
+    let priority: SavePriority?
+    let missing: Int?
+}
+
+struct SavePlace {
+    let city: String
+}
+
+struct SaveTrip {
+    let name: String
+    let from: SavePlace
+    let to: SavePlace?
+}
+
+struct StoreSaveTests {
+
+    // MARK: - Generated statements
+
+    @Test
+    func insertBindsEveryStoredColumnAndReturnsID() throws {
+        let table = try baseTable(for: SaveNote.self)
+        // the autoincrementing id is SQLite's to fill in
+        #expect(table.insertColumns.map(\.name.value) == ["text", "pinned", "rating"])
+        #expect(try table.insert.sql() == "INSERT INTO Q_SaveNote ( text , pinned , rating ) VALUES ( ? , ? , ? ) RETURNING id")
+    }
+
+    @Test
+    func identifiableInsertIncludesItsID() throws {
+        let table = try baseTable(for: SavePerson.self)
+        #expect(table.insertColumns.map(\.name.value) == ["id", "name", "nickname"])
+    }
+
+    @Test
+    func typeWithOnlyCollectionsInsertsDefaultValues() throws {
+        let table = try baseTable(for: RelScrapbook.self)
+        #expect(try table.insert.sql() == "INSERT INTO Q_RelScrapbook DEFAULT VALUES RETURNING id")
+    }
+
+    @Test
+    func multiValueInsertReturnsNothing() throws {
+        let table = try relatedTable(for: Book.self, field: "chapters")
+        #expect(table.insertColumns.map(\.name.value) == ["owner", "order", "value"])
+        #expect(table.insert.returning == nil)
+    }
+
+    // MARK: - Converting values
+
+    @Test
+    func primitivesConvertToTheirStorageClass() throws {
+        let uuid = UUID()
+        #expect(SQLiteValue(primitive: true) == .integer(1))
+        #expect(SQLiteValue(primitive: Int8(-3)) == .integer(-3))
+        #expect(SQLiteValue(primitive: UInt64.max) == .integer(-1))
+        #expect(SQLiteValue(primitive: Float(1.5)) == .real(1.5))
+        #expect(SQLiteValue(primitive: Date(timeIntervalSince1970: 86400)) == .real(86400))
+        #expect(SQLiteValue(primitive: Decimal(string: "0.1")!) == .text("0.1"))
+        #expect(SQLiteValue(primitive: Character("é")) == .text("é"))
+        #expect(SQLiteValue(primitive: uuid) == .text(uuid.uuidString))
+        #expect(SQLiteValue(primitive: URL(string: "https://example.com/a")!) == .text("https://example.com/a"))
+        #expect(SQLiteValue(primitive: Data([1, 2])) == .blob(Data([1, 2])))
+    }
+
+    @Test
+    func optionalsAndRawValuesUnwrap() throws {
+        #expect(SQLiteValue(primitive: Optional<Int>.none as Any) == .null)
+        #expect(SQLiteValue(primitive: Optional(Optional(4)) as Any) == .integer(4))
+        #expect(SQLiteValue(primitive: SaveMood.grumpy) == .text("grumpy"))
+        #expect(SQLiteValue(primitive: Optional(SavePriority.high) as Any) == .integer(9))
+    }
+
+    @Test
+    func nonPrimitivesDontConvert() throws {
+        #expect(SQLiteValue(primitive: SavePlace(city: "Paris")) == nil)
+    }
+
+    // MARK: - Simple rows
+
+    @Test
+    func savesNonIdentifiableValueWithGeneratedIDs() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        try await store.save(SaveNote(text: "one", pinned: true, rating: 4.5))
+        try await store.save(SaveNote(text: "two", pinned: false, rating: nil))
+
+        #expect(try await store.rows("SELECT id, text, pinned, rating FROM Q_SaveNote ORDER BY id") == [
+            [.integer(1), .text("one"), .integer(1), .real(4.5)],
+            [.integer(2), .text("two"), .integer(0), .null],
+        ])
+    }
+
+    @Test
+    func savesIdentifiableValueUsingItsID() async throws {
+        let store = try Store(schema: try Schema(SavePerson.self))
+        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil))
+
+        #expect(try await store.rows("SELECT id, name, nickname FROM Q_SavePerson") == [
+            [.text("ada"), .text("Ada"), .null],
+        ])
+    }
+
+    @Test
+    func savesEveryPrimitiveType() async throws {
+        let uuid = UUID()
+        let value = SavePrimitives(bool: true, int8: -8, int: 42, uint64: .max, float: 0.5, double: 2.25,
+                                   date: Date(timeIntervalSince1970: 1000), character: "x", string: "hi\0there",
+                                   uuid: uuid, url: URL(string: "file:///tmp")!, data: Data(),
+                                   mood: .happy, priority: .low, missing: nil)
+        let store = try Store(schema: try Schema(SavePrimitives.self))
+        try await store.save(value)
+
+        let rows = try await store.rows("""
+            SELECT bool, int8, int, uint64, float, double, date, character, string, uuid, url, data, mood, priority, missing
+            FROM Q_SavePrimitives
+            """)
+        #expect(rows == [[
+            .integer(1), .integer(-8), .integer(42), .integer(-1), .real(0.5), .real(2.25), .real(1000),
+            .text("x"), .text("hi\0there"), .text(uuid.uuidString), .text("file:///tmp"),
+            // empty, not NULL
+            .blob(Data()),
+            .text("happy"), .integer(1), .null,
+        ]])
+    }
+
+    @Test
+    func savesSeveralValuesOfDifferentTypesAtOnce() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self, SavePerson.self))
+        try await store.save(SaveNote(text: "a", pinned: false, rating: nil),
+                             SavePerson(id: "p", name: "P", nickname: "pp"),
+                             SaveNote(text: "b", pinned: true, rating: 1))
+
+        #expect(try await store.rows("SELECT text FROM Q_SaveNote ORDER BY id") == [[.text("a")], [.text("b")]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePerson") == [[.integer(1)]])
+    }
+
+    @Test
+    func savesOptionalValuesByUnwrappingThem() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        let note: SaveNote? = SaveNote(text: "maybe", pinned: false, rating: nil)
+        try await store.save(note)
+        #expect(try await store.rows("SELECT text FROM Q_SaveNote") == [[.text("maybe")]])
+    }
+
+    // MARK: - Rejected values
+
+    @Test
+    func nilValueThrowsAndSavesNothing() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        let missing: SaveNote? = nil
+
+        await #expect {
+            try await store.save(SaveNote(text: "kept?", pinned: false, rating: nil), missing)
+        } throws: { error in
+            guard case .cannotSaveNilValue = error as? StoreError else { return false }
+            return true
+        }
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveNote") == [[.integer(0)]])
+    }
+
+    @Test
+    func unknownTypeThrowsAndSavesNothing() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+
+        await #expect {
+            try await store.save(SaveNote(text: "kept?", pinned: false, rating: nil), SavePlace(city: "Rome"))
+        } throws: { error in
+            guard case .typeNotPartOfSchema(let type) = error as? StoreError else { return false }
+            return type == SavePlace.self
+        }
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveNote") == [[.integer(0)]])
+    }
+
+    @Test
+    func primitiveValueIsNotPartOfSchema() async throws {
+        let store = try Store(schema: try Schema(SaveNote.self))
+        await #expect(throws: StoreError.self) { try await store.save("just a string") }
+    }
+
+    @Test
+    func duplicateIDThrowsAndRollsBackTheWholeSave() async throws {
+        let store = try Store(schema: try Schema(SavePerson.self, SaveNote.self))
+        try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil))
+
+        await #expect {
+            try await store.save(SaveNote(text: "rolled back", pinned: false, rating: nil),
+                                 SavePerson(id: "ada", name: "Ada again", nickname: nil))
+        } throws: { error in
+            guard case .sqlite(let sqlite) = error as? StoreError else { return false }
+            return sqlite.code & 0xFF == 19 // SQLITE_CONSTRAINT
+        }
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveNote") == [[.integer(0)]])
+        #expect(try await store.rows("SELECT name FROM Q_SavePerson") == [[.text("Ada")]])
+    }
+
+    // MARK: - Single relationships
+
+    @Test
+    func referencedValuesAreInsertedFirstAndLinkedByID() async throws {
+        let store = try Store(schema: try Schema(SaveTrip.self))
+        try await store.save(SaveTrip(name: "away", from: SavePlace(city: "Oslo"), to: SavePlace(city: "Lima")))
+
+        #expect(try await store.rows("SELECT id, city FROM Q_SavePlace ORDER BY id") == [
+            [.integer(1), .text("Oslo")],
+            [.integer(2), .text("Lima")],
+        ])
+        #expect(try await store.rows(#"SELECT name, "from", "to" FROM Q_SaveTrip"#) == [
+            [.text("away"), .integer(1), .integer(2)],
+        ])
+    }
+
+    @Test
+    func missingOptionalRelationshipIsNull() async throws {
+        let store = try Store(schema: try Schema(SaveTrip.self))
+        try await store.save(SaveTrip(name: "stay", from: SavePlace(city: "Oslo"), to: nil))
+
+        #expect(try await store.rows(#"SELECT "from", "to" FROM Q_SaveTrip"#) == [[.integer(1), .null]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePlace") == [[.integer(1)]])
+    }
+
+    @Test
+    func equalNonIdentifiableValuesGetSeparateRows() async throws {
+        // without an id, two equal values are still two values
+        let store = try Store(schema: try Schema(SaveTrip.self))
+        let home = SavePlace(city: "Oslo")
+        try await store.save(SaveTrip(name: "loop", from: home, to: home))
+
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePlace") == [[.integer(2)]])
+    }
+
+    // MARK: - Multi-value relationships
+
+    @Test
+    func savesEveryKindOfRelationship() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let book = Book(id: 7, title: "Engines", author: ada, editor: bob,
+                        tags: ["math"], chapters: [Chapter(title: "One"), Chapter(title: "Two")],
+                        ratings: ["ada": 5], reviewers: [ada, bob])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book)
+
+        // ada and bob are each referenced twice but stored once
+        #expect(try await store.rows("SELECT id, name FROM Q_Author ORDER BY id") == [
+            [.text("ada"), .text("Ada")],
+            [.text("bob"), .text("Bob")],
+        ])
+        #expect(try await store.rows("SELECT id, title, author, editor FROM Q_Book") == [
+            [.integer(7), .text("Engines"), .text("ada"), .text("bob")],
+        ])
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_tags") == [[.integer(7), .text("math")]])
+        #expect(try await store.rows("SELECT owner, key, value FROM Q_Book_ratings") == [
+            [.integer(7), .text("ada"), .integer(5)],
+        ])
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_reviewers ORDER BY value") == [
+            [.integer(7), .text("ada")],
+            [.integer(7), .text("bob")],
+        ])
+        #expect(try await store.rows("""
+            SELECT bc.owner, bc."order", c.title
+            FROM Q_Book_chapters bc JOIN Q_Chapter c ON c.id = bc.value
+            ORDER BY bc."order"
+            """) == [
+            [.integer(7), .integer(0), .text("One")],
+            [.integer(7), .integer(1), .text("Two")],
+        ])
+    }
+
+    @Test
+    func emptyCollectionsInsertNoRows() async throws {
+        let book = Book(id: 1, title: "Blank", author: Author(id: "a", name: "A"), editor: nil,
+                        tags: [], chapters: [], ratings: [:], reviewers: [])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book)
+
+        #expect(try await store.rows("SELECT editor FROM Q_Book") == [[.null]])
+        for table in ["Q_Book_tags", "Q_Book_chapters", "Q_Book_ratings", "Q_Book_reviewers", "Q_Chapter"] {
+            #expect(try await store.rows("SELECT COUNT(*) FROM \(table)") == [[.integer(0)]], "\(table)")
+        }
+    }
+
+    @Test
+    func arraysKeepDuplicatesInOrder() async throws {
+        let store = try Store(schema: try Schema(RelScrapbook.self))
+        try await store.save(RelScrapbook(pages: [3, 1, 3]))
+
+        #expect(try await store.rows("SELECT id FROM Q_RelScrapbook") == [[.integer(1)]])
+        #expect(try await store.rows(#"SELECT owner, "order", value FROM Q_RelScrapbook_pages ORDER BY "order""#) == [
+            [.integer(1), .integer(0), .integer(3)],
+            [.integer(1), .integer(1), .integer(1)],
+            [.integer(1), .integer(2), .integer(3)],
+        ])
+    }
+
+    @Test
+    func sharedAuthorAcrossBooksInOneSaveIsWrittenOnce() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let first = Book(id: 1, title: "First", author: ada, editor: nil, tags: [], chapters: [], ratings: [:], reviewers: [])
+        let second = Book(id: 2, title: "Second", author: ada, editor: ada, tags: [], chapters: [], ratings: [:], reviewers: [ada])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(first, second)
+
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_Author") == [[.integer(1)]])
+        #expect(try await store.rows("SELECT id, author, editor FROM Q_Book ORDER BY id") == [
+            [.integer(1), .text("ada"), .null],
+            [.integer(2), .text("ada"), .text("ada")],
+        ])
+    }
+}

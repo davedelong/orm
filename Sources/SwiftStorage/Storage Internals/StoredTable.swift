@@ -19,6 +19,20 @@ internal struct StoredTable: Identifiable {
         case primaryKey(name: Name<SQLiteSyntax.Column>, type: TypeName, autoincrement: Bool)
         case direct(name: Name<SQLiteSyntax.Column>, type: TypeName, canBeOptional: Bool)
         case foreignKey(name: Name<SQLiteSyntax.Column>, target: TypeDescriptor, canBeOptional: Bool)
+        
+        var name: Name<SQLiteSyntax.Column> {
+            switch self {
+                case .primaryKey(let name, _, _): return name
+                case .direct(let name, _, _): return name
+                case .foreignKey(let name, _, _): return name
+            }
+        }
+        
+        /// SQLite generates this column's value, so inserts leave it out.
+        var isGenerated: Bool {
+            if case .primaryKey(_, _, autoincrement: true) = self { return true }
+            return false
+        }
     }
     
     var id: Kind { kind }
@@ -41,7 +55,38 @@ internal struct StoredTable: Identifiable {
     
     var create: CreateTableStatement = CreateTableStatement(name: "")
     
+    /// The columns `insert` binds a parameter for, in parameter order.
+    var insertColumns: Array<Column> = []
+    var insert: InsertStatement = InsertStatement(action: .insert(), tableName: Name(""), source: .defaultValues)
+    
     mutating func resolveStatements(using schema: Schema) {
+        resolveCreate(using: schema)
+        resolveInsert()
+    }
+    
+    private mutating func resolveInsert() {
+        insertColumns = columns.filter { $0.isGenerated == false }
+        
+        let source: InsertStatement.Source
+        let columnNames: ColumnNameList?
+        if insertColumns.isEmpty {
+            // e.g. a type whose only fields are collections: the row exists purely to own them
+            source = .defaultValues
+            columnNames = nil
+        } else {
+            let parameters = insertColumns.map { _ in Expression.bindParameter(.next) }
+            source = .rows(values: .values(Values(values: [Values.ValuesElement(expressions: List(parameters))])))
+            columnNames = ColumnNameList(columnNames: List(insertColumns.map(\.name)))
+        }
+        
+        // the returned id is what foreign keys store, whether it's the value's own id or one SQLite generated.
+        // nothing references a multi-value row, so those don't need it.
+        let returning: Returning? = directTypeDescriptor == nil ? nil : [.expression(expression: .columnName(nil, nil, "id"))]
+        
+        insert = InsertStatement(action: .insert(), tableName: tableName, columnNameList: columnNames, source: source, returning: returning)
+    }
+    
+    private mutating func resolveCreate(using schema: Schema) {
         create = CreateTableStatement(name: tableName, ifNotExists: true)
         for col in columns {
             switch col {

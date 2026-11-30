@@ -129,6 +129,14 @@ public struct Schema {
     
     internal func directTable(for type: ObjectIdentifier) -> StoredTable? { directTables[type] }
     
+    /// The tables holding the multi-value fields of the type identified by `type`.
+    internal func multiValueTables(for type: ObjectIdentifier) -> Array<StoredTable> {
+        storedTables.filter {
+            if case .multiValue(let owner, _) = $0.kind { return owner.id == type }
+            return false
+        }
+    }
+    
     public var coreTypes: Array<any Any.Type> { types.map(\.rawType) }
     
 }
