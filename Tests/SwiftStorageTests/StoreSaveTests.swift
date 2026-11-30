@@ -78,6 +78,13 @@ struct SaveShelf: Identifiable {
     let labels: Set<String>
 }
 
+struct SaveAlbum: Identifiable {
+    let id: Int
+    let tracks: Array<String>
+    let credits: Dictionary<String, Author>
+    let venues: Dictionary<String, SavePlace>
+}
+
 struct StoreSaveTests {
 
     // MARK: - Generated statements
@@ -272,7 +279,7 @@ struct StoreSaveTests {
     @Test
     func failureRollsBackTheWholeSave() async throws {
         let store = try Store(schema: try Schema(SavePerson.self, SaveNote.self))
-        try await store.rows("CREATE TEMP TRIGGER boom BEFORE INSERT ON Q_SaveNote WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        let _ = try await store.rows("CREATE TEMP TRIGGER boom BEFORE INSERT ON Q_SaveNote WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END")
 
         await #expect {
             try await store.save(SavePerson(id: "ada", name: "Ada", nickname: nil),
@@ -478,6 +485,147 @@ struct StoreSaveTests {
             [.integer(1), .text("ada"), .null],
             [.integer(2), .text("ada"), .text("ada")],
         ])
+    }
+
+    // MARK: - Shrinking collections on re-save
+    // Re-saving an Identifiable owner must leave only the new collection's rows behind.
+
+    @Test
+    func removedSetElementsAreDeleted() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(tags: ["a", "b", "c"]))
+        try await store.save(book(tags: ["b"]))
+
+        #expect(try await store.rows("SELECT owner, value FROM Q_Book_tags") == [[.integer(1), .text("b")]])
+    }
+
+    @Test
+    func removedIdentifiableSetElementsAreDeletedButKeepTheirRows() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(reviewers: [ada, bob]))
+        try await store.save(book(reviewers: [bob]))
+
+        #expect(try await store.rows("SELECT value FROM Q_Book_reviewers") == [[.text("bob")]])
+        // an Identifiable value exists in its own right; dropping it from one collection doesn't delete it
+        #expect(try await store.rows("SELECT id FROM Q_Author ORDER BY id") == [[.text("ada")], [.text("bob")], [.text("x")]])
+    }
+
+    @Test
+    func removedPrimitiveArrayElementsAreDeletedAndOrderIsRenumbered() async throws {
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(SaveAlbum(id: 1, tracks: ["a", "b", "c", "a"], credits: [:], venues: [:]))
+        try await store.save(SaveAlbum(id: 1, tracks: ["c"], credits: [:], venues: [:]))
+
+        #expect(try await store.rows(#"SELECT owner, "order", value FROM Q_SaveAlbum_tracks"#) == [[.integer(1), .integer(0), .text("c")]])
+    }
+
+    @Test
+    func removedCompositeArrayElementsAreDeleted() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(chapters: [Chapter(title: "1"), Chapter(title: "2"), Chapter(title: "3")]))
+        try await store.save(book(chapters: [Chapter(title: "2")]))
+
+        #expect(try await store.rows("""
+            SELECT bc."order", c.title FROM Q_Book_chapters bc JOIN Q_Chapter c ON c.id = bc.value
+            """) == [[.integer(0), .text("2")]])
+    }
+
+    @Test
+    func removedCompositeArrayElementsLeaveNoOrphans() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(chapters: [Chapter(title: "1"), Chapter(title: "2"), Chapter(title: "3")]))
+        try await store.save(book(chapters: [Chapter(title: "2")]))
+
+        // a Chapter has no identity of its own, so one nothing points at can never be reached again
+        let remaining = try await store.rows("SELECT COUNT(*) FROM Q_Chapter")
+        withKnownIssue("replaced non-Identifiable values stay behind as unreferenced rows") {
+            #expect(remaining == [[.integer(1)]])
+        }
+    }
+
+    @Test
+    func removedDictionaryKeysAreDeletedAndChangedValuesUpdated() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(ratings: ["ada": 1, "bob": 2, "cy": 3]))
+        try await store.save(book(ratings: ["bob": 5]))
+
+        #expect(try await store.rows("SELECT key, value FROM Q_Book_ratings") == [[.text("bob"), .integer(5)]])
+    }
+
+    @Test
+    func removedIdentifiableDictionaryValuesAreDeleted() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(SaveAlbum(id: 1, tracks: [], credits: ["vocals": ada, "drums": bob], venues: [:]))
+        try await store.save(SaveAlbum(id: 1, tracks: [], credits: ["drums": ada], venues: [:]))
+
+        #expect(try await store.rows("SELECT key, value FROM Q_SaveAlbum_credits") == [[.text("drums"), .text("ada")]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_Author") == [[.integer(2)]])
+    }
+
+    @Test
+    func removedCompositeDictionaryValuesAreDeleted() async throws {
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(SaveAlbum(id: 1, tracks: [], credits: [:],
+                                       venues: ["opening": SavePlace(city: "Oslo"), "closing": SavePlace(city: "Lima")]))
+        try await store.save(SaveAlbum(id: 1, tracks: [], credits: [:], venues: ["closing": SavePlace(city: "Rome")]))
+
+        #expect(try await store.rows("""
+            SELECT v.key, p.city FROM Q_SaveAlbum_venues v JOIN Q_SavePlace p ON p.id = v.value
+            """) == [[.text("closing"), .text("Rome")]])
+        let remaining = try await store.rows("SELECT COUNT(*) FROM Q_SavePlace")
+        withKnownIssue("replaced non-Identifiable values stay behind as unreferenced rows") {
+            #expect(remaining == [[.integer(1)]])
+        }
+    }
+
+    @Test
+    func emptiedCollectionsDeleteEverything() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(tags: ["a"], chapters: [Chapter(title: "1")], ratings: ["r": 1], reviewers: [ada]))
+        try await store.save(book())
+
+        for table in ["Q_Book_tags", "Q_Book_chapters", "Q_Book_ratings", "Q_Book_reviewers"] {
+            #expect(try await store.rows("SELECT COUNT(*) FROM \(table)") == [[.integer(0)]], "\(table)")
+        }
+    }
+
+    @Test
+    func shrinkingOneOwnerLeavesOthersAlone() async throws {
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(SaveAlbum(id: 1, tracks: ["a", "b"], credits: [:], venues: [:]),
+                             SaveAlbum(id: 2, tracks: ["c", "d"], credits: [:], venues: [:]))
+        try await store.save(SaveAlbum(id: 1, tracks: [], credits: [:], venues: [:]))
+
+        #expect(try await store.rows(#"SELECT owner, value FROM Q_SaveAlbum_tracks ORDER BY "order""#) == [
+            [.integer(2), .text("c")],
+            [.integer(2), .text("d")],
+        ])
+    }
+
+    @Test
+    func shrinkingSeveralOwnersInOneSave() async throws {
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(SaveAlbum(id: 1, tracks: ["a", "b"], credits: [:], venues: [:]),
+                             SaveAlbum(id: 2, tracks: ["c", "d"], credits: [:], venues: [:]))
+        try await store.save(SaveAlbum(id: 1, tracks: ["b"], credits: [:], venues: [:]),
+                             SaveAlbum(id: 2, tracks: ["d"], credits: [:], venues: [:]))
+
+        #expect(try await store.rows(#"SELECT owner, "order", value FROM Q_SaveAlbum_tracks ORDER BY owner"#) == [
+            [.integer(1), .integer(0), .text("b")],
+            [.integer(2), .integer(0), .text("d")],
+        ])
+    }
+
+    /// Book 1, varying only the parts a test cares about.
+    private func book(editor: Author? = nil, tags: Set<String> = [], chapters: Array<Chapter> = [],
+                       ratings: Dictionary<String, Int> = [:], reviewers: Set<Author> = []) -> Book {
+        Book(id: 1, title: "T", author: Author(id: "x", name: "X"), editor: editor,
+             tags: tags, chapters: chapters, ratings: ratings, reviewers: reviewers)
     }
 
     // MARK: - Recursive types
