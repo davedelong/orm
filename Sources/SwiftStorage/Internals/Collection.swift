@@ -29,3 +29,16 @@ extension Collection where Element: Collection, Element.SubSequence: Equatable {
         return longestPrefix
     }
 }
+
+extension Collection {
+    
+    func keyedBy<Key: Hashable>(_ keyer: (Element) -> Key?) -> Dictionary<Key, Element> {
+        var d = Dictionary<Key, Element>(minimumCapacity: count)
+        for item in self {
+            guard let key = keyer(item) else { continue }
+            d[key] = item
+        }
+        return d
+    }
+    
+}

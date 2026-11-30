@@ -73,15 +73,17 @@ public enum SchemaError: Error, Equatable {
 
 public struct Schema {
     
-    internal var types: Array<TypeDescriptor>
+    internal let types: Array<TypeDescriptor>
     
     internal var storedTables: Array<StoredTable>
+    
+    private var directTables: Dictionary<ObjectIdentifier, StoredTable>
     
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
         var unprocessed = [TypeDescriptor.for(first)] + others.map { TypeDescriptor.for($0) }
         var seen = Set<TypeDescriptor.ID>()
         
-        self.types = []
+        var types = Array<TypeDescriptor>()
         
         while unprocessed.isEmpty == false {
             // resolve away optionality, so that `T` and `T?` are the same core type
@@ -95,12 +97,10 @@ public struct Schema {
             
             guard type.isComposite else { continue }
 
-            self.types.append(type)
+            types.append(type)
         }
         
-        if types.isEmpty {
-            throw .emptySchema
-        }
+        if types.isEmpty { throw .emptySchema }
         
         var tables = Array<StoredTable>()
         for type in types {
@@ -116,12 +116,18 @@ public struct Schema {
             }
         }
         
+        self.types = types
         self.storedTables = tables
+        self.directTables = tables.keyedBy(\.directTypeDescriptor?.id)
         
         for i in storedTables.indices {
             storedTables[i].resolveStatements(using: self)
-        }        
+        }
+        
+        self.directTables = self.storedTables.keyedBy(\.directTypeDescriptor?.id)
     }
+    
+    internal func directTable(for type: ObjectIdentifier) -> StoredTable? { directTables[type] }
     
     public var coreTypes: Array<any Any.Type> { types.map(\.rawType) }
     

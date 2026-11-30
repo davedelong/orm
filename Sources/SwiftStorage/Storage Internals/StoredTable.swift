@@ -23,6 +23,10 @@ internal struct StoredTable: Identifiable {
     
     var id: Kind { kind }
     var kind: Kind
+    var directTypeDescriptor: TypeDescriptor? {
+        if case .direct(let typeDescriptor) = id { return typeDescriptor }
+        return nil
+    }
     var columns: Array<Column>
     var primaryKey: Array<Name<SQLiteSyntax.Column>>
     
@@ -46,7 +50,7 @@ internal struct StoredTable: Identifiable {
                 case .direct(let name, let type, let canBeOptional):
                     create.addColumn(name, type: type, canBeNull: canBeOptional)
                 case .foreignKey(let name, let target, let canBeOptional):
-                    guard let table = schema.storedTables.first(where: { $0.kind == .direct(target) }) else { fatalError() }
+                    guard let table = schema.directTable(for: target.id) else { fatalError() }
                     create.addForeignKey(name, references: table.tableName, column: "id", type: target.idStorageType, canBeNull: canBeOptional, onDelete: canBeOptional ? .setNull : .cascade)
             }
         }

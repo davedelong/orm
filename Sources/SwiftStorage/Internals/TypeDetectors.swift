@@ -133,6 +133,13 @@ extension Identifiable {
 // MARK: - Optionals
 
 func isOptional(_ t: any Any.Type) -> Bool { t is any OptionalType.Type }
+
+func isNil(_ t: Any) -> Bool {
+    guard let optional = t as? OptionalType else { return false }
+    guard let inner = optional.wrappedValue else { return true }
+    return isNil(inner)
+}
+
 func unwrap(_ t: any Any.Type) -> (any Any.Type, Int) {
     var t1 = t
     var c = 0
@@ -143,13 +150,21 @@ func unwrap(_ t: any Any.Type) -> (any Any.Type, Int) {
     return (t1, c)
 }
 
+func unwrap(_ t: Any) -> Any? {
+    guard let opt = t as? OptionalType else { return t }
+    guard let inner = opt.wrappedValue else { return nil }
+    return unwrap(inner)
+}
+
 internal protocol OptionalType {
     static var wrappedType: Any.Type { get }
+    var wrappedValue: Any? { get }
     var isNull: Bool { get }
 }
 
 extension Optional: OptionalType {
     static var wrappedType: any Any.Type { Wrapped.self }
+    var wrappedValue: Any? { self }
     var isNull: Bool {
         if case .none = self { return true }
         return false

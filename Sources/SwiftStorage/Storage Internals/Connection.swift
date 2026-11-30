@@ -16,9 +16,18 @@ public struct SQLiteError: Error, CustomStringConvertible {
     public let message: String
 
     public var description: String { "SQLite error \(code): \(message)" }
+    
+    internal init(code: Int32?, message: String?, handle: OpaquePointer?) {
+        let resolvedCode = code ?? handle.map { sqlite3_errcode($0) } ?? SQLITE_ERROR
+        let resolvedMsg = message ?? handle.map { String(cString: sqlite3_errmsg($0)) } ?? String(cString: sqlite3_errstr(resolvedCode))
+        
+        self.code = resolvedCode
+        self.message = resolvedMsg
+    }
 }
 
 protocol SQLExecutor {
+    func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T
     func execute(_ sql: String) throws(SQLiteError)
 }
 
@@ -27,65 +36,66 @@ protocol SQLExecutor {
 /// Not thread-safe: it is opened with `SQLITE_OPEN_NOMUTEX`, and relies on its owner
 /// (the `Store` actor) to serialize access.
 internal final class Connection: SQLExecutor {
-
+    
     let handle: OpaquePointer
-
+    
     init(location: Store.Location) throws(SQLiteError) {
         let path: String
         switch location {
             case .memory: path = ":memory:"
             case .file(let url): path = url.path(percentEncoded: false)
         }
-
-        var db: OpaquePointer?
+        
+        var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
-        let rc = sqlite3_open_v2(path, &db, flags, nil)
-
-        guard rc == SQLITE_OK, let db else {
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        
+        guard rc == SQLITE_OK, let handle else {
             // sqlite3_open_v2 usually returns a handle even on failure, purely so the error can be read from it
-            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? String(cString: sqlite3_errstr(rc))
-            sqlite3_close_v2(db)
-            throw SQLiteError(code: rc, message: message)
+            let error = SQLiteError(code: rc, message: nil, handle: handle)
+            sqlite3_close_v2(handle)
+            throw error
         }
-
-        self.handle = db
-        sqlite3_extended_result_codes(db, 1)
-
+        
+        self.handle = handle
+        sqlite3_extended_result_codes(handle, 1)
+        
         // foreign key enforcement is off by default, per connection
         try execute("PRAGMA foreign_keys = ON")
     }
-
+    
     deinit {
         sqlite3_close_v2(handle)
     }
     
-    var tables: Array<CreateTableStatement> {
-        get throws(SQLiteError) {
-            let strs = try strings("SELECT sql FROM sqlite_schema WHERE type = 'table'")
-            var statements = Array<CreateTableStatement>()
-            for str in strs {
-                do {
-                    let stmt = try CreateTableStatement(parsing: str)
-                    statements.append(stmt)
-                } catch {
-                    print("ERROR", error)
-                }
-            }
-            return statements
+    func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T {
+        do {
+            return try perform(handle)
+        } catch let err as SQLiteError {
+            throw err
+        } catch {
+            throw .init(code: SQLITE_ERROR, message: "\(error)", handle: nil)
         }
     }
+    
+    
+}
 
+extension SQLExecutor {
+    
     /// Executes one or more SQL statements that produce no results.
     func execute(_ sql: String) throws(SQLiteError) {
-        var errorMessage: UnsafeMutablePointer<CChar>?
-        let rc = sqlite3_exec(handle, sql, nil, nil, &errorMessage)
-        guard rc == SQLITE_OK else {
-            let message = errorMessage.map { String(cString: $0) } ?? lastErrorMessage
-            sqlite3_free(errorMessage)
-            throw SQLiteError(code: rc, message: message)
+        try withHandle { handle in
+            var errorMessage: UnsafeMutablePointer<CChar>?
+            let rc = sqlite3_exec(handle, sql, nil, nil, &errorMessage)
+            guard rc == SQLITE_OK else {
+                let message = errorMessage.map { String(cString: $0) }
+                sqlite3_free(errorMessage)
+                throw SQLiteError(code: rc, message: message, handle: handle)
+            }
         }
     }
-
+    
     /// Runs `body` inside a transaction, committing if it succeeds and rolling back if it throws.
     func transaction<T>(_ body: (SQLExecutor) throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE TRANSACTION")
@@ -98,21 +108,41 @@ internal final class Connection: SQLExecutor {
             throw error
         }
     }
-
-    private var lastErrorMessage: String { String(cString: sqlite3_errmsg(handle)) }
     
-    /// The first column of each row `sql` produces, as text.
-    private func strings(_ sql: String) throws(SQLiteError) -> Array<String> {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(code: sqlite3_errcode(handle), message: String(cString: sqlite3_errmsg(handle)))
+    /// The `CREATE TABLE` text of each table in the database, keyed by lowercased table name.
+    /// SQLite's internal tables (like `sqlite_sequence`) are excluded.
+    var tableDefinitions: Dictionary<Name<Table>, String> {
+        get throws(SQLiteError) {
+            var definitions = Dictionary<Name<Table>, String>()
+            for row in try rows("SELECT name, sql FROM sqlite_schema WHERE type = 'table'") {
+                guard let name = row[0], let sql = row[1], name.hasPrefix("sqlite_") == false else { continue }
+                definitions[Name(name)] = sql
+            }
+            return definitions
         }
-        defer { sqlite3_finalize(statement) }
-        
-        var results = Array<String>()
-        while sqlite3_step(statement) == SQLITE_ROW {
-            results.append(String(cString: sqlite3_column_text(statement, 0)))
+    }
+    
+    /// Every column of each row `sql` produces, as text (`nil` for NULL).
+    private func rows(_ sql: String) throws(SQLiteError) -> Array<Array<String?>> {
+        return try withHandle { handle -> Array<Array<String?>> in
+            var statement: OpaquePointer?
+            var rc = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
+            guard rc == SQLITE_OK else {
+                throw SQLiteError(code: rc, message: nil, handle: handle)
+            }
+            defer { sqlite3_finalize(statement) }
+            
+            let columnCount = sqlite3_column_count(statement)
+            var results = Array<Array<String?>>()
+            rc = sqlite3_step(statement)
+            while rc == SQLITE_ROW {
+                results.append((0 ..< columnCount).map { i in
+                    sqlite3_column_text(statement, i).map { String(cString: $0) }
+                })
+                rc = sqlite3_step(statement)
+            }
+            guard rc == SQLITE_DONE else { throw SQLiteError(code: rc, message: nil, handle: handle) }
+            return results
         }
-        return results
     }
 }
