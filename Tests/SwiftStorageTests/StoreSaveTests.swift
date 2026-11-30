@@ -85,6 +85,11 @@ struct SaveAlbum: Identifiable {
     let venues: Dictionary<String, SavePlace>
 }
 
+struct SaveResident: Identifiable {
+    let id: Int
+    let home: SavePlace?
+}
+
 struct StoreSaveTests {
 
     // MARK: - Generated statements
@@ -538,11 +543,8 @@ struct StoreSaveTests {
         try await store.save(book(chapters: [Chapter(title: "1"), Chapter(title: "2"), Chapter(title: "3")]))
         try await store.save(book(chapters: [Chapter(title: "2")]))
 
-        // a Chapter has no identity of its own, so one nothing points at can never be reached again
-        let remaining = try await store.rows("SELECT COUNT(*) FROM Q_Chapter")
-        withKnownIssue("replaced non-Identifiable values stay behind as unreferenced rows") {
-            #expect(remaining == [[.integer(1)]])
-        }
+        // a Chapter has no identity of its own, so one nothing points at could never be reached again
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_Chapter") == [[.integer(1)]])
     }
 
     @Test
@@ -576,10 +578,7 @@ struct StoreSaveTests {
         #expect(try await store.rows("""
             SELECT v.key, p.city FROM Q_SaveAlbum_venues v JOIN Q_SavePlace p ON p.id = v.value
             """) == [[.text("closing"), .text("Rome")]])
-        let remaining = try await store.rows("SELECT COUNT(*) FROM Q_SavePlace")
-        withKnownIssue("replaced non-Identifiable values stay behind as unreferenced rows") {
-            #expect(remaining == [[.integer(1)]])
-        }
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePlace") == [[.integer(1)]])
     }
 
     @Test
@@ -619,6 +618,89 @@ struct StoreSaveTests {
             [.integer(1), .integer(0), .text("b")],
             [.integer(2), .integer(0), .text("d")],
         ])
+    }
+
+    @Test
+    func replacedToOneValueLeavesNoOrphan() async throws {
+        let store = try Store(schema: try Schema(SaveResident.self))
+        try await store.save(SaveResident(id: 1, home: SavePlace(city: "Oslo")))
+        try await store.save(SaveResident(id: 1, home: SavePlace(city: "Lima")))
+
+        #expect(try await store.rows("SELECT city FROM Q_SavePlace") == [[.text("Lima")]])
+    }
+
+    @Test
+    func clearedToOneValueLeavesNoOrphan() async throws {
+        let store = try Store(schema: try Schema(SaveResident.self))
+        try await store.save(SaveResident(id: 1, home: SavePlace(city: "Oslo")))
+        try await store.save(SaveResident(id: 1, home: nil))
+
+        #expect(try await store.rows("SELECT owner, value FROM Q_SaveResident_home") == [[.integer(1), .null]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SavePlace") == [[.integer(0)]])
+    }
+
+    // MARK: - Cleaning up non-Identifiable values
+
+    @Test
+    func onlyJoinTablesToNonIdentifiableValuesHaveCleanup() throws {
+        let schema = try Schema(Book.self)
+        #expect(try schema.relatedTable(for: Book.self, field: "chapters").cleanup?.sql() ==
+                "CREATE TRIGGER IF NOT EXISTS Q_Book_chapters_cleanup AFTER DELETE ON Q_Book_chapters FOR EACH ROW BEGIN DELETE FROM Q_Chapter WHERE id == OLD.value ; END")
+        for field in ["tags", "ratings", "reviewers", "author", "editor"] {
+            #expect(try schema.relatedTable(for: Book.self, field: field).cleanup == nil, "\(field)")
+        }
+        #expect(try schema.baseTable(for: Book.self).cleanup == nil)
+    }
+
+    @Test
+    func deletingAnOwnerDeletesItsNonIdentifiableValues() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book(chapters: [Chapter(title: "1"), Chapter(title: "2")], reviewers: [ada]))
+        try await store.rows("DELETE FROM Q_Book WHERE id = 1")
+
+        // the join rows cascade from the book, and their values follow them
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_Book_chapters") == [[.integer(0)]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_Chapter") == [[.integer(0)]])
+        #expect(try await store.rows("SELECT id FROM Q_Author ORDER BY id") == [[.text("ada")], [.text("x")]])
+    }
+
+    @Test
+    func deletingANestedValueDeletesEverythingBelowIt() async throws {
+        let tree = SaveFolder(name: "root", children: [
+            SaveFolder(name: "a", children: [SaveFolder(name: "a1", children: [SaveFolder(name: "a1x", children: [])])]),
+            SaveFolder(name: "b", children: []),
+        ])
+        let store = try Store(schema: try Schema(SaveFolder.self))
+        try await store.save(tree, SaveFolder(name: "unrelated", children: []))
+        try await store.rows("DELETE FROM Q_SaveFolder WHERE name = 'root'")
+
+        #expect(try await store.rows("SELECT name FROM Q_SaveFolder") == [[.text("unrelated")]])
+        #expect(try await store.rows("SELECT COUNT(*) FROM Q_SaveFolder_children") == [[.integer(0)]])
+    }
+
+    @Test
+    func topLevelNonIdentifiableValuesAreNotCleanedUp() async throws {
+        // a chapter saved directly has no join row, so nothing removes it
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Chapter(title: "standalone"), book(chapters: [Chapter(title: "1")]))
+        try await store.save(book(chapters: []))
+
+        #expect(try await store.rows("SELECT title FROM Q_Chapter") == [[.text("standalone")]])
+    }
+
+    @Test
+    func reopeningAStoreKeepsOneCleanupTrigger() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "store.sqlite")
+
+        _ = try Store(schema: try Schema(Book.self), location: .file(url))
+        _ = try Store(schema: try Schema(Book.self), location: .file(url))
+
+        let triggers = try Connection(location: .file(url)).query("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
+        #expect(triggers == [[.text("Q_Book_chapters_cleanup")]])
     }
 
     /// Book 1, varying only the parts a test cares about.

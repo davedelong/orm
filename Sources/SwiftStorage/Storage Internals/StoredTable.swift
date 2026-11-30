@@ -49,8 +49,29 @@ internal struct StoredTable: Identifiable {
     
     var create: CreateTableStatement = CreateTableStatement(name: "")
     
+    /// Deletes the non-Identifiable value a join row pointed at, once nothing points at it.
+    var cleanup: CreateTriggerStatement?
+    
     mutating func resolveStatements(using schema: Schema) {
         resolveCreate(using: schema)
+        resolveCleanup(using: schema)
+    }
+    
+    private mutating func resolveCleanup(using schema: Schema) {
+        // A foreign key only cascades from the referenced row to the referencing one, so deleting a join row
+        // can't remove the value it points at. A non-Identifiable value gets its own row for every place it appears,
+        // which makes this join row its only reference: when the row goes, so does the value.
+        // An Identifiable value exists in its own right, and may be referenced from elsewhere.
+        guard case .multiValue = kind,
+              case .foreignKey(_, let target, _)? = columns.last(where: { $0.name.value == "value" }),
+              target.isIdentifiable == false,
+              let targetTable = schema.directTable(for: target.id) else { return }
+        
+        let delete = DeleteStatement(qualifiedTableName: QualifiedTableName(tableName: targetTable.tableName),
+                                     where: .columnName(nil, nil, "id") == .columnName(nil, "OLD", "value"))
+        cleanup = CreateTriggerStatement(ifNotExists: true, triggerName: Name(tableName.value + "_cleanup"),
+                                         timing: .after, event: .delete, tableName: tableName,
+                                         condition: .forEachRow, begin: .deleteStatement(delete))
     }
     
     /// The columns an insert binds, in parameter order.

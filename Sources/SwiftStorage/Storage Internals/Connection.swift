@@ -62,6 +62,8 @@ internal final class Connection: SQLExecutor {
         
         // foreign key enforcement is off by default, per connection
         try execute("PRAGMA foreign_keys = ON")
+        // a cleanup trigger deleting a nested value cascades into the same join table, which needs the trigger to fire again
+        try execute("PRAGMA recursive_triggers = ON")
     }
     
     deinit {

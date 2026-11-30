@@ -33,6 +33,9 @@ struct DefaultMigrator: StoreMigrator {
             
         }
         
+        // after every table, since a trigger can name any of them
+        actions.append(contentsOf: newTables.compactMap(\.cleanup))
+        
         var statements = Array<String>()
         // convert the changes to SQL before attempting to execute any
         // this will catch any version requirement mismatches
