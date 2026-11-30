@@ -8,7 +8,6 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         // Products define the executables and libraries a package produces, making them visible to other packages.
-//        .library(name: "ORM", targets: ["ORM"]),
         .library(name: "SwiftStorage", targets: ["SwiftStorage"]),
         .executable(name: "debug", targets: ["debug"])
     ],
@@ -26,12 +25,5 @@ let package = Package(
             .product(name: "SQLiteSyntax", package: "SQLiteSyntax"),
         ]),
         .testTarget(name: "SwiftStorageTests", dependencies: ["SwiftStorage"]),
-        
-//        .target(name: "ORM", dependencies: [
-//            .product(name: "SQLiteSyntax", package: "SQLiteSyntax"),
-//            .product(name: "SQLite", package: "SQLite.swift"),
-////            .product(name: "GRDB", package: "GRDB.swift")
-//        ]),
-//        .testTarget(name: "ORMTests", dependencies: ["ORM"]),
     ]
 )
