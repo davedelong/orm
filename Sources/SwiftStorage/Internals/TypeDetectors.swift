@@ -95,9 +95,6 @@ extension Double: PrimitiveType {
 extension Date: PrimitiveType {
     static var storageType: TypeName { .real }
 }
-extension Decimal: PrimitiveType {
-    static var storageType: TypeName { .numeric }
-}
 
 // MARK: Text-backed primitives
 
@@ -111,6 +108,10 @@ extension UUID: PrimitiveType {
     static var storageType: TypeName { .text }
 }
 extension URL: PrimitiveType {
+    static var storageType: TypeName { .text }
+}
+extension Decimal: PrimitiveType {
+    // storing a Decimal as REAL/NUMERIC can be lossy
     static var storageType: TypeName { .text }
 }
 
