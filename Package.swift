@@ -12,9 +12,7 @@ let package = Package(
         .executable(name: "debug", targets: ["debug"])
     ],
     dependencies: [
-        .package(url: "https://github.com/davedelong/SQLiteSyntax.git", branch: "main"),
-        .package(url: "https://github.com/stephencelis/SQLite.swift.git", from: "0.15.3"),
-//        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.4.1")
+        .package(url: "https://github.com/davedelong/SQLiteSyntax.git", branch: "main")
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.

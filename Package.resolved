@@ -1,15 +1,6 @@
 {
-  "originHash" : "5b6720f718be315cbc3b5c6a9f959195fd54aa66fa4dbd84a16b53806f27373f",
+  "originHash" : "377ea0a4264404456c2a08ceea410a6a9cc4fa13a93f64e10afe4890dbb6a4ee",
   "pins" : [
-    {
-      "identity" : "sqlite.swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stephencelis/SQLite.swift.git",
-      "state" : {
-        "revision" : "a95fc6df17d108bd99210db5e8a9bac90fe984b8",
-        "version" : "0.15.3"
-      }
-    },
     {
       "identity" : "sqlitesyntax",
       "kind" : "remoteSourceControl",

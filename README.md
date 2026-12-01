@@ -1,15 +1,15 @@
 # SwiftStorage
 
-Persist plain Swift structs in SQLite. No protocols to adopt, no macros, no property wrappers: the schema is read from the types themselves.
+SwiftStorage is a package to vastly simplify persisting plain Swift structs in an automatically-created SQLite database.
 
-Experimental. Requires macOS 15 and Swift 6.3.
+This experimental package requires macOS 15 and Swift 6.3.
 
-## Usage
+## Quick Start
 
 ```swift
 import SwiftStorage
 
-struct Author: Identifiable, Hashable {
+struct Person: Identifiable {
     let id: String
     var name: String
 }
@@ -17,37 +17,39 @@ struct Author: Identifiable, Hashable {
 struct Book: Identifiable {
     let id: Int
     var title: String
-    var author: Author
-    var editor: Author?
+    var author: Person
+    var editor: Person?
     var tags: Set<String>
     var ratings: Dictionary<String, Int>
 }
 
-let store = try Store(schema: Schema(Book.self), location: .file(url))   // or .memory
-
+let store = try Store(storing: Book.self, location: .file(url))   // or .memory
 try await store.save(book1, book2)
 let books = try await store.fetchAll(Book.self)
+let people = try await store.fetchAll(Person.self)
 try await store.delete(book1)
 ```
 
-Types referenced by a schema type (`Author` above) are part of the schema too.
+Types referenced by a schema type (`Person` above) are part of the schema too.
 
-## What can be stored
+## Usage
 
-- **Primitives:** `Bool`, integers, `Float`, `Double`, `Decimal`, `Date`, `String`, `Character`, `UUID`, `URL`, `Data`, and `RawRepresentable` types backed by one of them.
-- **Structs** made of the above, other structs, and collections of them. Classes and actors aren't supported.
-- **Collections:** `Array`, `Set` and `Dictionary` (primitive keys). Collections can't be optional, nested, or hold optionals.
-- **Optionals** of anything but a collection, one level deep.
+`SwiftStorage` uses the Swift runtime to analyze the types its given and automatically constructs tables in a SQLite database to store values.
+
+By default, `SwiftStorage` can store any of the following values:
+
+- **Structs** composed entirely of primitive values, arrays, sets, and dictionaries.
+- **Primitives** of type `Bool`, integers, `Float`, `Double`, `Decimal`, `Date`, `String`, `Character`, `UUID`, `URL`, `Data`
+- **RawRepresentable** types that are ultimately backed by a primitive value
+- **Collections** of type `Array`, `Set` and `Dictionaries` (with primitive keys). Collections can't be optional, nested, or hold optionals.
+- **Optionals** of primitive values or other structs
 
 ## Identity
 
-A type that is `Identifiable` with a stored `id` property is stored under that id:
+A type that is `Identifiable` with a *stored* `id` property is uniquely referenced by that id in the database:
 
-- Saving one whose id is already stored updates it, replacing its collections.
-- A value that appears several times in one save is written once.
-- Only `Identifiable` values can be deleted.
-
-Everything else has value semantics: each occurrence gets its own row, owned by whatever holds it, and goes away when its owner stops referring to it.
+- Saving a value whose id is already stored updates and replaces the existing saved value
+- Identified values are *uniqued*
 
 ## Behavior
 
@@ -55,3 +57,7 @@ Everything else has value semantics: each occurrence gets its own row, owned by 
 - `fetchAll` returns every stored value of a type, including ones saved only as part of another value.
 - Deleting a value another value requires (a non-optional reference) throws.
 - Existing databases are migrated on open when the change is safe: new tables, new optional columns, dropped columns. Anything else throws `StoreError.incompatibleTable`.
+
+## Caveats
+
+- Simple migrations: optional fields can be added, and non-`id` fields may be removed. Just about everything else is an error

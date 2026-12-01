@@ -67,6 +67,7 @@ internal final class Connection: SQLExecutor {
         try execute("PRAGMA foreign_keys = ON")
         // a cleanup trigger deleting a nested value cascades into the same join table, which needs the trigger to fire again
         try execute("PRAGMA recursive_triggers = ON")
+        try execute("PRAGMA journal_mode = WAL")
     }
     
     deinit {

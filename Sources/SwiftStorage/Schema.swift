@@ -80,7 +80,12 @@ public struct Schema {
     private var directTables: Dictionary<ObjectIdentifier, StoredTable>
     
     public init(_ first: any Any.Type, _ others: any Any.Type...) throws(SchemaError) {
-        var unprocessed = [TypeDescriptor.for(first)] + others.map { TypeDescriptor.for($0) }
+        let types = [first] + others
+        try self.init(types: types)
+    }
+    
+    internal init(types: Array<any Any.Type>) throws(SchemaError) {
+        var unprocessed = types.map { TypeDescriptor.for($0) }
         var seen = Set<TypeDescriptor.ID>()
         
         var types = Array<TypeDescriptor>()

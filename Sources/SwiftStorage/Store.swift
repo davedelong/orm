@@ -31,6 +31,16 @@ public actor Store {
             return Set(tables.keys)
         }
     }
+    
+    public init(storing first: any Any.Type, _ others: any Any.Type..., location: Location = .memory) throws(StoreError) {
+        do {
+            let types = [first] + others
+            let schema = try Schema(types: types)
+            try self.init(schema: schema, location: location)
+        } catch {
+            throw StoreError(error)
+        }
+    }
 
     /// Opens (or creates) the database at `location` and creates any of the schema's tables that don't exist yet.
     public init(schema: Schema, location: Location = .memory) throws(StoreError) {
