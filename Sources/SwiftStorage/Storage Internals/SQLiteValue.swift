@@ -109,3 +109,66 @@ extension SQLiteValue {
         }
     }
 }
+
+extension SQLiteValue {
+
+    /// The inverse of `init(primitive:)`: this value as an instance of `type`, one of the schema's primitive types
+    /// (or an optional of one). Returns `nil` if the stored value can't be one.
+    func decode(as type: Any.Type) -> Any? {
+        if let optional = type as? any OptionalType.Type {
+            // a typed nil, since an untyped one won't cast to the field's Optional type
+            if self == .null { return optional.nilValue }
+            return decode(as: optional.wrappedType)
+        }
+
+        switch self {
+            case .integer(let i):
+                switch type {
+                    case is Bool.Type: return i == 0 ? false : (i == 1 ? true : nil)
+                    case is Int8.Type: return Int8(exactly: i)
+                    case is Int16.Type: return Int16(exactly: i)
+                    case is Int32.Type: return Int32(exactly: i)
+                    case is Int64.Type: return i
+                    case is Int.Type: return Int(exactly: i)
+                    case is UInt8.Type: return UInt8(exactly: i)
+                    case is UInt16.Type: return UInt16(exactly: i)
+                    case is UInt32.Type: return UInt32(exactly: i)
+                    case is UInt64.Type: return UInt64(bitPattern: i)
+                    case is UInt.Type: return UInt(exactly: UInt64(bitPattern: i))
+                    default: break
+                }
+            case .real(let d):
+                switch type {
+                    case is Float.Type: return Float(d)
+                    case is Double.Type: return d
+                    case is Date.Type: return Date(timeIntervalSince1970: d)
+                    default: break
+                }
+            case .text(let s):
+                switch type {
+                    case is String.Type: return s
+                    case is Character.Type: return s.count == 1 ? s.first : nil
+                    case is UUID.Type: return UUID(uuidString: s)
+                    case is URL.Type: return URL(string: s)
+                    case is Decimal.Type: return Decimal(string: s, locale: Locale(identifier: "en_US_POSIX"))
+                    default: break
+                }
+            case .blob(let d):
+                if type is Data.Type { return d }
+            case .null:
+                return nil
+        }
+
+        if let raw = type as? any RawRepresentable.Type {
+            return raw.decoded(from: self)
+        }
+        return nil
+    }
+}
+
+extension RawRepresentable {
+    fileprivate static func decoded(from value: SQLiteValue) -> Any? {
+        guard let raw = value.decode(as: RawValue.self) as? RawValue else { return nil }
+        return Self(rawValue: raw)
+    }
+}

@@ -17,6 +17,11 @@ public enum StoreError: Error {
     case cannotSaveNilValue(_ type: any Any.Type)
     case typeNotPartOfSchema(_ type: any Any.Type)
     
+    /// A stored value can't be turned back into the field it was saved from, e.g. after the database was edited by hand.
+    case unreadableValue(_ type: any Any.Type, field: String)
+    /// A stored value couldn't be assembled from its fields.
+    case cannotConstruct(_ type: any Any.Type, reason: String)
+    
     case unknown(any Error)
     
     internal init(_ error: any Error) {

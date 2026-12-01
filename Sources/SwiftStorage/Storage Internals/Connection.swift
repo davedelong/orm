@@ -114,8 +114,10 @@ extension SQLExecutor {
     }
     
     /// Runs `body` inside a transaction, committing if it succeeds and rolling back if it throws.
-    func transaction<T>(_ body: (borrowing SQLExecutor) throws -> T) throws -> T {
-        try execute("BEGIN IMMEDIATE TRANSACTION")
+    ///
+    /// `deferred` is for reads: it takes no lock until the first statement, so a read-only body never holds the write lock.
+    func transaction<T>(deferred: Bool = false, _ body: (borrowing SQLExecutor) throws -> T) throws -> T {
+        try execute(deferred ? "BEGIN DEFERRED TRANSACTION" : "BEGIN IMMEDIATE TRANSACTION")
         do {
             let result = try body(self)
             try execute("COMMIT TRANSACTION")

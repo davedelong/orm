@@ -83,6 +83,23 @@ public actor Store {
         }
     }
     
+    /// Every stored value of `type`, in the order they were first saved.
+    ///
+    /// `type` must be one the schema stores directly: one of its types, or a type one of them refers to.
+    public func fetchAll<T>(_ type: T.Type = T.self) throws(StoreError) -> Array<T> {
+        let descriptor = TypeDescriptor.for(type)
+        guard schema.directTable(for: descriptor.id) != nil else { throw .typeNotPartOfSchema(type) }
+
+        do {
+            let values = try connection.transaction(deferred: true) { executor in
+                try ValueFetcher(schema: schema, executor: executor).fetchAll(descriptor)
+            }
+            return values.map { $0 as! T }
+        } catch {
+            throw .init(error)
+        }
+    }
+    
     /// Every row `sql` produces. For tests and debugging.
     internal func rows(_ sql: String, _ bindings: Array<SQLiteValue> = []) throws(StoreError) -> Array<Array<SQLiteValue>> {
         do {

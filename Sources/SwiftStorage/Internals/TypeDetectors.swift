@@ -159,12 +159,14 @@ func unwrap(_ t: Any) -> Any? {
 
 internal protocol OptionalType {
     static var wrappedType: Any.Type { get }
+    static var nilValue: Any { get }
     var wrappedValue: Any? { get }
     var isNull: Bool { get }
 }
 
 extension Optional: OptionalType {
     static var wrappedType: any Any.Type { Wrapped.self }
+    static var nilValue: Any { Optional<Wrapped>.none as Any }
     var wrappedValue: Any? { self }
     var isNull: Bool {
         if case .none = self { return true }

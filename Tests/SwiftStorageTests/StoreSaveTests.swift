@@ -13,13 +13,13 @@ import SQLite3
 
 // Declared at file scope so their table names are stable (see RelationshipTableTests).
 
-struct SaveNote {
+struct SaveNote: Equatable {
     let text: String
     let pinned: Bool
     let rating: Double?
 }
 
-struct SavePerson: Identifiable {
+struct SavePerson: Identifiable, Equatable {
     let id: String
     let name: String
     let nickname: String?
@@ -34,7 +34,7 @@ enum SavePriority: Int {
     case high = 9
 }
 
-struct SavePrimitives {
+struct SavePrimitives: Equatable {
     let bool: Bool
     let int8: Int8
     let int: Int
