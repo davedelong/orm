@@ -108,3 +108,13 @@ extension ColumnDefinition {
         return nil
     }
 }
+
+/// A connection that reports a lower parameter limit, so batching can be tested with a handful of rows.
+struct LimitedExecutor: SQLExecutor {
+    let base: Connection
+    let maximumParameterCount: Int
+
+    func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T {
+        try base.withHandle(perform)
+    }
+}

@@ -312,4 +312,193 @@ struct StoreFetchTests {
         #expect(SQLiteValue.text("ab").decode(as: Character.self) == nil)
         #expect(SQLiteValue.integer(-1).decode(as: UInt8.self) == nil)
     }
+
+    // MARK: - Relationships
+
+    @Test
+    func fetchesEveryKindOfRelationship() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let book = Book(id: 7, title: "Engines", author: ada, editor: bob,
+                        tags: ["math", "history"], chapters: [Chapter(title: "One"), Chapter(title: "Two"), Chapter(title: "One")],
+                        ratings: ["ada": 5, "bob": 3], reviewers: [ada, bob])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book)
+
+        #expect(try await store.fetchAll(Book.self) == [book])
+    }
+
+    @Test
+    func emptyRelationshipsRoundTrip() async throws {
+        let book = Book(id: 1, title: "Blank", author: Author(id: "a", name: "A"), editor: nil,
+                        tags: [], chapters: [], ratings: [:], reviewers: [])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book)
+
+        #expect(try await store.fetchAll(Book.self) == [book])
+    }
+
+    @Test
+    func sharedValuesAreFetchedForEveryOwner() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let books = (1...3).map {
+            Book(id: $0, title: "\($0)", author: ada, editor: $0 == 2 ? ada : nil,
+                 tags: [], chapters: [], ratings: [:], reviewers: [ada])
+        }
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(books[0], books[1], books[2])
+
+        #expect(try await store.fetchAll(Book.self) == books)
+    }
+
+    @Test
+    func arraysKeepTheirOrderAndDuplicates() async throws {
+        let scrapbooks = [RelScrapbook(pages: [3, 1, 3, 2]), RelScrapbook(pages: []), RelScrapbook(pages: [9])]
+        let store = try Store(schema: try Schema(RelScrapbook.self))
+        try await store.save(scrapbooks[0], scrapbooks[1], scrapbooks[2])
+
+        #expect(try await store.fetchAll(RelScrapbook.self) == scrapbooks)
+    }
+
+    @Test
+    func nonIdentifiableToOneRelationshipsRoundTrip() async throws {
+        let trips = [
+            SaveTrip(name: "away", from: SavePlace(city: "Oslo"), to: SavePlace(city: "Lima")),
+            SaveTrip(name: "stay", from: SavePlace(city: "Rome"), to: nil),
+        ]
+        let store = try Store(schema: try Schema(SaveTrip.self))
+        try await store.save(trips[0], trips[1])
+
+        #expect(try await store.fetchAll(SaveTrip.self) == trips)
+    }
+
+    @Test
+    func dictionariesOfCompositeValuesRoundTrip() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let album = SaveAlbum(id: 1, tracks: ["intro", "outro"], credits: ["vocals": ada, "drums": ada],
+                              venues: ["opening": SavePlace(city: "Oslo"), "closing": SavePlace(city: "Lima")])
+        let store = try Store(schema: try Schema(SaveAlbum.self))
+        try await store.save(album)
+
+        #expect(try await store.fetchAll(SaveAlbum.self) == [album])
+    }
+
+    @Test
+    func referencedTypesCanBeFetchedDirectly() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let bob = Author(id: "bob", name: "Bob")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Book(id: 1, title: "T", author: ada, editor: nil, tags: [],
+                                  chapters: [Chapter(title: "1"), Chapter(title: "2")], ratings: [:], reviewers: [bob]))
+
+        #expect(Set(try await store.fetchAll(Author.self)) == [ada, bob])
+        #expect(try await store.fetchAll(Chapter.self) == [Chapter(title: "1"), Chapter(title: "2")])
+    }
+
+    @Test
+    func fetchReflectsTheLatestSave() async throws {
+        let ada = Author(id: "ada", name: "Ada")
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Book(id: 1, title: "Draft", author: ada, editor: ada, tags: ["a", "b"],
+                                  chapters: [Chapter(title: "1"), Chapter(title: "2")], ratings: ["x": 1], reviewers: [ada]))
+        let final = Book(id: 1, title: "Final", author: Author(id: "ada", name: "Ada L."), editor: nil, tags: ["c"],
+                         chapters: [Chapter(title: "3")], ratings: [:], reviewers: [])
+        try await store.save(final)
+
+        #expect(try await store.fetchAll(Book.self) == [final])
+    }
+
+    // MARK: - Recursive types
+
+    @Test
+    func recursiveValuesRoundTrip() async throws {
+        let tree = SaveFolder(name: "root", children: [
+            SaveFolder(name: "a", children: [SaveFolder(name: "a1", children: [])]),
+            SaveFolder(name: "b", children: []),
+        ])
+        let store = try Store(schema: try Schema(SaveFolder.self))
+        try await store.save(tree)
+
+        // every row is a value of the type, so the nested folders come back on their own too
+        let fetched = try await store.fetchAll(SaveFolder.self)
+        #expect(fetched.first == tree)
+        #expect(fetched.map(\.name) == ["root", "a", "a1", "b"])
+    }
+
+    @Test
+    func recursiveIdentifiableValuesRoundTrip() async throws {
+        let leaf = SaveNode(id: 3, children: [], links: [:])
+        let mid = SaveNode(id: 2, children: [leaf], links: [:])
+        let root = SaveNode(id: 1, children: [leaf, mid], links: ["mid": mid, "leaf": leaf])
+        let store = try Store(schema: try Schema(SaveNode.self))
+        try await store.save(root)
+
+        // an integer id is the row's rowid, so these come back in id order rather than save order
+        #expect(try await store.fetchAll(SaveNode.self) == [root, mid, leaf])
+    }
+
+    @Test
+    func rowsReferringToThemselvesThrow() async throws {
+        let store = try Store(schema: try Schema(SaveNode.self))
+        try await store.save(SaveNode(id: 1, children: [SaveNode(id: 2, children: [], links: [:])], links: [:]))
+        // no value can be its own descendant, but the rows can say so
+        try await store.rows(#"INSERT INTO Q_SaveNode_children (owner, "order", value) VALUES (2, 0, 1)"#)
+
+        await #expect {
+            _ = try await store.fetchAll(SaveNode.self)
+        } throws: { error in
+            guard case .cannotConstruct(let type, _) = error as? StoreError else { return false }
+            return type == SaveNode.self
+        }
+    }
+
+    // MARK: - Malformed relationships
+
+    @Test
+    func missingRequiredRelationshipIsUnreadable() async throws {
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(Book(id: 1, title: "T", author: Author(id: "a", name: "A"), editor: nil,
+                                  tags: [], chapters: [], ratings: [:], reviewers: []))
+        try await store.rows("DELETE FROM Q_Book_author")
+
+        await #expect {
+            _ = try await store.fetchAll(Book.self)
+        } throws: { error in
+            guard case .unreadableValue(_, let field) = error as? StoreError else { return false }
+            return field == "author"
+        }
+    }
+
+    @Test
+    func missingOptionalRelationshipRowIsNil() async throws {
+        // a saved nil has a row with a NULL value; no row at all reads the same way
+        let book = Book(id: 1, title: "T", author: Author(id: "a", name: "A"), editor: Author(id: "e", name: "E"),
+                        tags: [], chapters: [], ratings: [:], reviewers: [])
+        let store = try Store(schema: try Schema(Book.self))
+        try await store.save(book)
+        try await store.rows("DELETE FROM Q_Book_editor")
+
+        #expect(try await store.fetchAll(Book.self).first?.editor == nil)
+    }
+
+    // MARK: - Batching
+
+    @Test
+    func referencedValuesAreReadInBatchesWithinTheParameterLimit() throws {
+        let books = (1...20).map {
+            Book(id: $0, title: "\($0)", author: Author(id: "a\($0)", name: "A"), editor: nil, tags: ["t\($0)"],
+                 chapters: [Chapter(title: "c\($0)")], ratings: [:], reviewers: [Author(id: "r\($0)", name: "R")])
+        }
+        let schema = try Schema(Book.self)
+        let connection = try Connection(location: .memory)
+        try DefaultMigrator().migrate(existingTables: [:], schema: schema, using: connection)
+        try connection.transaction { executor in
+            var inserter = ValueInserter(schema: schema, executor: executor)
+            for book in books { try inserter.add(book, as: TypeDescriptor.for(Book.self)) }
+            try inserter.write()
+        }
+
+        var fetcher = ValueFetcher(schema: schema, executor: LimitedExecutor(base: connection, maximumParameterCount: 3))
+        #expect(try fetcher.fetchAll(TypeDescriptor.for(Book.self)) as? Array<Book> == books)
+    }
 }

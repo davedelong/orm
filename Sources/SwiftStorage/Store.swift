@@ -83,18 +83,24 @@ public actor Store {
         }
     }
     
-    /// Every stored value of `type`, in the order they were first saved.
+    /// Every stored value of `type`, including ones only saved as part of another value.
     ///
     /// `type` must be one the schema stores directly: one of its types, or a type one of them refers to.
-    public func fetchAll<T>(_ type: T.Type = T.self) throws(StoreError) -> Array<T> {
+    /// Values come back in the order they were first saved, except an `Identifiable` type with an integer id,
+    /// whose id is its row's position, comes back in id order.
+    public func fetchAll<T>(_ type: T.Type = T.self) throws(StoreError) -> sending Array<T> {
         let descriptor = TypeDescriptor.for(type)
         guard schema.directTable(for: descriptor.id) != nil else { throw .typeNotPartOfSchema(type) }
 
         do {
             let values = try connection.transaction(deferred: true) { executor in
-                try ValueFetcher(schema: schema, executor: executor).fetchAll(descriptor)
+                var fetcher = ValueFetcher(schema: schema, executor: executor)
+                return try fetcher.fetchAll(descriptor)
             }
-            return values.map { $0 as! T }
+            // freshly built structs whose fields are all value types (the schema rejects classes),
+            // so nothing in them is shared with the store
+            nonisolated(unsafe) let fetched = values.map { $0 as! T }
+            return fetched
         } catch {
             throw .init(error)
         }

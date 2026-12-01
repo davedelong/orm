@@ -52,40 +52,40 @@ struct SavePrimitives: Equatable {
     let missing: Int?
 }
 
-struct SavePlace {
+struct SavePlace: Equatable {
     let city: String
 }
 
-struct SaveTrip {
+struct SaveTrip: Equatable {
     let name: String
     let from: SavePlace
     let to: SavePlace?
 }
 
-struct SaveFolder {
+struct SaveFolder: Equatable, Sendable {
     let name: String
     let children: Array<SaveFolder>
 }
 
-struct SaveNode: Identifiable {
+struct SaveNode: Identifiable, Equatable, Sendable {
     let id: Int
     let children: Array<SaveNode>
     let links: Dictionary<String, SaveNode>
 }
 
-struct SaveShelf: Identifiable {
+struct SaveShelf: Identifiable, Equatable {
     let id: Int
     let labels: Set<String>
 }
 
-struct SaveAlbum: Identifiable {
+struct SaveAlbum: Identifiable, Equatable {
     let id: Int
     let tracks: Array<String>
     let credits: Dictionary<String, Author>
     let venues: Dictionary<String, SavePlace>
 }
 
-struct SaveResident: Identifiable {
+struct SaveResident: Identifiable, Equatable {
     let id: Int
     let home: SavePlace?
 }
@@ -870,15 +870,5 @@ struct StoreSaveTests {
             try inserter.write()
         }
         return (withExtendedLifetime(log) { log.statements }, connection)
-    }
-}
-
-/// A connection that reports a lower parameter limit, so batching can be tested with a handful of rows.
-private struct LimitedExecutor: SQLExecutor {
-    let base: Connection
-    let maximumParameterCount: Int
-
-    func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T {
-        try base.withHandle(perform)
     }
 }

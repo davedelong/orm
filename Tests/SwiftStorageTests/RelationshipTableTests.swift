@@ -18,11 +18,11 @@ struct Author: Identifiable {
     let name: String
 }
 
-struct Chapter {
+struct Chapter: Equatable {
     let title: String
 }
 
-struct Book: Identifiable {
+struct Book: Identifiable, Equatable {
     let id: Int
     let title: String
 
@@ -39,7 +39,7 @@ struct Book: Identifiable {
 
 extension Author: Hashable { }
 
-struct RelScrapbook {
+struct RelScrapbook: Equatable {
     let pages: Array<Int>
 }
 

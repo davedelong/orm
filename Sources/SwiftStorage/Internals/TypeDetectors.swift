@@ -188,34 +188,56 @@ func isMultiValue(_ t: any Any.Type) -> Bool {
     return t is any Sequence.Type
 }
 
+// The `make` functions build a typed collection from erased elements, returning nil if any element is the wrong type.
+
 internal protocol ArrayType {
     static var elementType: Any.Type { get }
+    static func make(from elements: Array<Any>) -> Any?
     var anyElements: Array<Any> { get }
 }
 
 internal protocol SetType {
     static var elementType: Any.Type { get }
+    static func make(from elements: Array<Any>) -> Any?
     var anyElements: Array<Any> { get }
 }
 
 internal protocol DictionaryType {
     static var keyType: Any.Type { get }
     static var valueType: Any.Type { get }
+    static func make(from pairs: Array<(Any, Any)>) -> Any?
     var anyPairs: Array<(key: Any, value: Any)> { get }
 }
 
 extension Array: ArrayType {
     static var elementType: any Any.Type { Element.self }
+    static func make(from elements: Array<Any>) -> Any? {
+        let typed = elements.compactMap { $0 as? Element }
+        return typed.count == elements.count ? typed : nil
+    }
     var anyElements: Array<Any> { map { $0 } }
 }
 
 extension Set: SetType {
     static var elementType: any Any.Type { Element.self }
+    static func make(from elements: Array<Any>) -> Any? {
+        let typed = elements.compactMap { $0 as? Element }
+        return typed.count == elements.count ? Set(typed) : nil
+    }
     var anyElements: Array<Any> { map { $0 } }
 }
 
 extension Dictionary: DictionaryType {
     static var keyType: Any.Type { Key.self }
     static var valueType: any Any.Type { Value.self }
+    static func make(from pairs: Array<(Any, Any)>) -> Any? {
+        let typed = pairs.compactMap { pair -> (Key, Value)? in
+            guard let key = pair.0 as? Key, let value = pair.1 as? Value else { return nil }
+            return (key, value)
+        }
+        guard typed.count == pairs.count else { return nil }
+        // the join table's primary key makes keys unique, so there's nothing to merge
+        return Dictionary(typed, uniquingKeysWith: { first, _ in first })
+    }
     var anyPairs: Array<(key: Any, value: Any)> { map { ($0.key, $0.value) } }
 }
