@@ -96,7 +96,7 @@ internal struct ValueInserter {
 
     /// Writes everything gathered so far.
     mutating func write() throws {
-        let limit = try executor.maximumParameterCount
+        let limit = executor.maximumParameterCount
         // join rows reference both their owner and their value, so every base row has to exist first
         let direct = tableOrder.filter { pending[$0]?.table.directTypeDescriptor != nil }
         let related = pending.keys.filter { pending[$0]?.table.directTypeDescriptor == nil }

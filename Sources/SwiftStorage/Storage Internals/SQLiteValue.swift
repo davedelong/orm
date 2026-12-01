@@ -59,6 +59,11 @@ internal enum SQLiteValue: Hashable, Sendable {
                 return nil
         }
     }
+    
+    var string: String? {
+        if case .text(let string) = self { return string }
+        return nil
+    }
 }
 
 // SQLite copies the bytes before the bind call returns, so Swift's temporary buffers are safe to pass.

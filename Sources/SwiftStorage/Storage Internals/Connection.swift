@@ -27,8 +27,8 @@ public struct SQLiteError: Error, CustomStringConvertible {
 }
 
 protocol SQLExecutor {
+    var maximumParameterCount: Int { get }
     func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T
-    func execute(_ sql: String) throws(SQLiteError)
 }
 
 /// An open `sqlite3` database handle.
@@ -37,7 +37,9 @@ protocol SQLExecutor {
 /// (the `Store` actor) to serialize access.
 internal final class Connection: SQLExecutor {
     
-    let handle: OpaquePointer
+    private let handle: OpaquePointer
+    
+    let maximumParameterCount: Int
     
     init(location: Store.Location) throws(SQLiteError) {
         let path: String
@@ -57,6 +59,7 @@ internal final class Connection: SQLExecutor {
             throw error
         }
         
+        self.maximumParameterCount = Int(sqlite3_limit(handle, SQLITE_LIMIT_VARIABLE_NUMBER, -1))
         self.handle = handle
         sqlite3_extended_result_codes(handle, 1)
         
@@ -85,6 +88,18 @@ internal final class Connection: SQLExecutor {
 
 extension SQLExecutor {
     
+    func withStatement<T>(_ sql: String, perform: (OpaquePointer, OpaquePointer) throws -> T) throws(SQLiteError) -> T {
+        return try withHandle { handle in
+            var prepared: OpaquePointer?
+            let rc = sqlite3_prepare_v2(handle, sql, -1, &prepared, nil)
+            guard rc == SQLITE_OK, let statement = prepared else {
+                throw SQLiteError(code: rc, message: nil, handle: handle)
+            }
+            defer { sqlite3_finalize(statement) }
+            return try perform(handle, statement)
+        }
+    }
+    
     /// Executes one or more SQL statements that produce no results.
     func execute(_ sql: String) throws(SQLiteError) {
         try withHandle { handle in
@@ -99,7 +114,7 @@ extension SQLExecutor {
     }
     
     /// Runs `body` inside a transaction, committing if it succeeds and rolling back if it throws.
-    func transaction<T>(_ body: (SQLExecutor) throws -> T) throws -> T {
+    func transaction<T>(_ body: (borrowing SQLExecutor) throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE TRANSACTION")
         do {
             let result = try body(self)
@@ -110,25 +125,12 @@ extension SQLExecutor {
             throw error
         }
     }
-    
-    /// The most parameters one statement may bind (`SQLITE_LIMIT_VARIABLE_NUMBER`).
-    var maximumParameterCount: Int {
-        get throws(SQLiteError) {
-            try withHandle { Int(sqlite3_limit($0, SQLITE_LIMIT_VARIABLE_NUMBER, -1)) }
-        }
-    }
 
     /// Runs a single statement with `bindings` as its parameters, returning every row it produces.
     @discardableResult
     func query(_ sql: String, _ bindings: Array<SQLiteValue> = []) throws(SQLiteError) -> Array<Array<SQLiteValue>> {
-        return try withHandle { handle -> Array<Array<SQLiteValue>> in
-            var prepared: OpaquePointer?
-            var rc = sqlite3_prepare_v2(handle, sql, -1, &prepared, nil)
-            guard rc == SQLITE_OK, let statement = prepared else {
-                throw SQLiteError(code: rc, message: nil, handle: handle)
-            }
-            defer { sqlite3_finalize(statement) }
-
+        return try withStatement(sql) { handle, statement in
+            var rc = SQLITE_OK
             for (offset, value) in bindings.enumerated() {
                 rc = value.bind(to: statement, at: Int32(offset + 1))
                 guard rc == SQLITE_OK else { throw SQLiteError(code: rc, message: nil, handle: handle) }
@@ -161,25 +163,6 @@ extension SQLExecutor {
     
     /// Every column of each row `sql` produces, as text (`nil` for NULL).
     private func rows(_ sql: String) throws(SQLiteError) -> Array<Array<String?>> {
-        return try withHandle { handle -> Array<Array<String?>> in
-            var statement: OpaquePointer?
-            var rc = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-            guard rc == SQLITE_OK else {
-                throw SQLiteError(code: rc, message: nil, handle: handle)
-            }
-            defer { sqlite3_finalize(statement) }
-            
-            let columnCount = sqlite3_column_count(statement)
-            var results = Array<Array<String?>>()
-            rc = sqlite3_step(statement)
-            while rc == SQLITE_ROW {
-                results.append((0 ..< columnCount).map { i in
-                    sqlite3_column_text(statement, i).map { String(cString: $0) }
-                })
-                rc = sqlite3_step(statement)
-            }
-            guard rc == SQLITE_DONE else { throw SQLiteError(code: rc, message: nil, handle: handle) }
-            return results
-        }
+        try query(sql).map { $0.map(\.string) }
     }
 }
