@@ -842,25 +842,27 @@ struct StoreSaveTests {
 
     /// Saves `values` through a `ValueInserter`, returning the SQL of every statement it ran, in order.
     private func writing(_ values: Array<Any>, schema: SwiftStorage.Schema, connection existing: Connection? = nil,
-                         parameterLimit: Int32? = nil) throws -> (statements: Array<String>, connection: Connection) {
+                         parameterLimit: Int? = nil) throws -> (statements: Array<String>, connection: Connection) {
         let connection = try existing ?? {
             let c = try Connection(location: .memory)
             try DefaultMigrator().migrate(existingTables: [:], schema: schema, using: c)
             return c
         }()
-        if let parameterLimit { sqlite3_limit(connection.handle, SQLITE_LIMIT_VARIABLE_NUMBER, parameterLimit) }
+        let executor = LimitedExecutor(base: connection, maximumParameterCount: parameterLimit ?? connection.maximumParameterCount)
 
         final class Log { var statements = Array<String>() }
         let log = Log()
         let context = Unmanaged.passUnretained(log).toOpaque()
-        sqlite3_trace_v2(connection.handle, UInt32(SQLITE_TRACE_STMT), { _, context, _, sql in
-            let log = Unmanaged<Log>.fromOpaque(context!).takeUnretainedValue()
-            log.statements.append(String(cString: sql!.assumingMemoryBound(to: CChar.self)))
-            return 0
-        }, context)
-        defer { sqlite3_trace_v2(connection.handle, 0, nil, nil) }
+        try connection.withHandle { handle in
+            sqlite3_trace_v2(handle, UInt32(SQLITE_TRACE_STMT), { _, context, _, sql in
+                let log = Unmanaged<Log>.fromOpaque(context!).takeUnretainedValue()
+                log.statements.append(String(cString: sql!.assumingMemoryBound(to: CChar.self)))
+                return 0
+            }, context)
+        }
+        defer { _ = try? connection.withHandle { sqlite3_trace_v2($0, 0, nil, nil) } }
 
-        try connection.transaction { executor in
+        try executor.transaction { executor in
             var inserter = ValueInserter(schema: schema, executor: executor)
             for value in values {
                 try inserter.add(value, as: TypeDescriptor.for(type(of: value)))
@@ -868,5 +870,15 @@ struct StoreSaveTests {
             try inserter.write()
         }
         return (withExtendedLifetime(log) { log.statements }, connection)
+    }
+}
+
+/// A connection that reports a lower parameter limit, so batching can be tested with a handful of rows.
+private struct LimitedExecutor: SQLExecutor {
+    let base: Connection
+    let maximumParameterCount: Int
+
+    func withHandle<T>(_ perform: (OpaquePointer) throws -> T) throws(SQLiteError) -> T {
+        try base.withHandle(perform)
     }
 }
