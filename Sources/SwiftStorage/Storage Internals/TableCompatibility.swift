@@ -62,8 +62,8 @@ extension CreateTableStatement {
         var problems = Array<TableIncompatibility>()
         var alterations = Array<AlterTableStatement>()
         
-        let oldColumns = existing.columns.keyedBy(\.name)
-        let newColumns = self.columns.keyedBy(\.name)
+        let oldColumns = existing.columns.keyed(by: \.name)
+        let newColumns = self.columns.keyed(by: \.name)
         
         // columns that aren't needed anymore can be safely dropped, mostly
         let columnsToDrop = Set(oldColumns.keys).subtracting(newColumns.keys)

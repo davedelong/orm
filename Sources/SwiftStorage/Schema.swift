@@ -118,13 +118,13 @@ public struct Schema {
         
         self.types = types
         self.storedTables = tables
-        self.directTables = tables.keyedBy(\.directTypeDescriptor?.id)
+        self.directTables = tables.keyed(by: \.directTypeDescriptor?.id)
         
         for i in storedTables.indices {
             storedTables[i].resolveStatements(using: self)
         }
         
-        self.directTables = self.storedTables.keyedBy(\.directTypeDescriptor?.id)
+        self.directTables = self.storedTables.keyed(by: \.directTypeDescriptor?.id)
     }
     
     internal func directTable(for type: ObjectIdentifier) -> StoredTable? { directTables[type] }

@@ -67,7 +67,7 @@ internal struct ValueInserter {
             isIdentifiable = false
         }
 
-        let fieldsByName = fields.keyedBy(\.name)
+        let fieldsByName = fields.keyed(by: \.name)
         var row = Array<SQLiteValue>()
         for column in table.insertColumns {
             switch column {

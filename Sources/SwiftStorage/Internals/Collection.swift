@@ -32,7 +32,7 @@ extension Collection where Element: Collection, Element.SubSequence: Equatable {
 
 extension Collection {
     
-    func keyedBy<Key: Hashable>(_ keyer: (Element) -> Key?) -> Dictionary<Key, Element> {
+    func keyed<Key: Hashable>(by keyer: (Element) -> Key?) -> Dictionary<Key, Element> {
         var d = Dictionary<Key, Element>(minimumCapacity: count)
         for item in self {
             guard let key = keyer(item) else { continue }
