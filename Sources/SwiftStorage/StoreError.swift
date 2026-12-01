@@ -21,6 +21,8 @@ public enum StoreError: Error {
     case unreadableValue(_ type: any Any.Type, field: String)
     /// A stored value couldn't be assembled from its fields.
     case cannotConstruct(_ type: any Any.Type, reason: String)
+    /// A value can't be deleted, e.g. because another stored value requires it.
+    case cannotDelete(_ type: any Any.Type, reason: String)
     
     case unknown(any Error)
     
